@@ -1,0 +1,37 @@
+# HostCap-Screen criteria file (example)
+# Copy this file, edit the values to match the planning criteria that apply
+# to your system, then run:  hostcap-screen run --criteria my_criteria.yaml
+#
+# The defaults below are common screening values. They are NOT the official
+# criteria of any ISO, RTO, or utility.
+
+profile_name: "My utility planning criteria"
+
+# Default voltage limits, per unit
+v_min_normal: 0.95
+v_max_normal: 1.05
+v_min_contingency: 0.90
+v_max_contingency: 1.10
+
+# Thermal limits, percent of rating
+thermal_normal_pct: 100        # base case, against the normal rating
+thermal_contingency_pct: 100   # after an outage, against the emergency rating
+# Used only when the model has one rating per branch (as the IEEE 39-bus does):
+emergency_rating_pct_of_normal: 100
+
+# Monitor voltage only at buses at or above this nominal voltage (kV)
+monitor_min_kv: 0
+
+# Violations that already exist with 0 MW added
+preexisting_policy: worsen     # "worsen" or "ignore"
+preexisting_tol_pu: 0.005      # voltage worsening allowed before it counts
+preexisting_tol_pct: 1.0       # loading worsening allowed before it counts
+
+# Optional: different limits by nominal voltage (first matching band wins)
+voltage_bands:
+  - {kv_min: 200, kv_max: 800, v_min_normal: 0.95, v_max_normal: 1.05, v_min_contingency: 0.92, v_max_contingency: 1.08}
+  - {kv_min: 100, kv_max: 199.9, v_min_normal: 0.95, v_max_normal: 1.05, v_min_contingency: 0.90, v_max_contingency: 1.10}
+
+# Optional: limits for individual buses (by bus label)
+bus_overrides: {}
+#  "16": {v_max_normal: 1.06}

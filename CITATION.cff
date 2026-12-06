@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use HostCap-Screen, please cite it as below."
+title: "HostCap-Screen: transmission injection capability screening"
+type: software
+authors:
+  - family-names: Ibrahim
+    given-names: Shaibu
+    orcid: "https://orcid.org/0009-0009-5942-9702"
+version: 0.1.0
+date-released: "2026-12-06"
+license: GPL-3.0-or-later
+repository-code: "https://github.com/ishaibu/hostcap-screen"
+keywords:
+  - power systems
+  - hosting capacity
+  - interconnection
+  - N-1 contingency

@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hostcap-screen"
+dynamic = ["version"]
+description = "Screening of transmission injection capability (hosting capacity) for new generation, with N-1 thermal and voltage checks"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+authors = [{ name = "Shaibu Ibrahim, P.E." }]
+keywords = ["power systems", "hosting capacity", "interconnection", "load flow", "N-1", "pandapower"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = ["pandapower>=3.0", "pyyaml>=6.0", "numpy"]
+
+[project.optional-dependencies]
+fast = ["numba"]
+psse = ["pypowsybl"]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/ishaibu/hostcap-screen"
+Demo = "https://ishaibu.github.io/hostcap-screen/demo/"
+Changelog = "https://github.com/ishaibu/hostcap-screen/blob/main/CHANGELOG.md"
+
+[project.scripts]
+hostcap-screen = "hostcap_screen.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "hostcap_screen.__version__" }
+
+[tool.setuptools.package-data]
+hostcap_screen = ["data/*.yaml"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
