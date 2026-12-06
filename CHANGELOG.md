@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Dashboard footer links to the Zenodo DOI (10.5281/zenodo.24880850)
+- Automated tests on Linux and Windows, Python 3.10 to 3.13
+
 ## 0.1.0 (2026-12-06)
 
 - Transmission injection capability screening with AC load flow

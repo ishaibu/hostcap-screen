@@ -1,5 +1,9 @@
 # HostCap-Screen
 
+[![Tests](https://github.com/ishaibu/hostcap-screen/actions/workflows/tests.yml/badge.svg)](https://github.com/ishaibu/hostcap-screen/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/hostcap-screen)](https://pypi.org/project/hostcap-screen/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24880850.svg)](https://doi.org/10.5281/zenodo.24880850)
+
 **Screening of transmission injection capability for new generation.**
 
 HostCap-Screen estimates how many megawatts (MW) of new generation — solar,
@@ -210,7 +214,21 @@ neither screened nor monitored.
 
 ## How to cite
 
-See `CITATION.cff`. The archived release and its DOI will be listed here.
+Please cite the archived release on Zenodo:
+
+> Ibrahim, S. *HostCap-Screen: transmission injection capability screening*
+> (software). Zenodo. https://doi.org/10.5281/zenodo.24880850
+
+The DOI above always resolves to the latest version. Version 0.1.0 has its
+own DOI: https://doi.org/10.5281/zenodo.24880851. GitHub's **Cite this
+repository** button gives the same reference in APA and BibTeX
+(from `CITATION.cff`).
+
+## Questions and feedback
+
+Questions, results from your own cases, and feature requests are welcome in
+[GitHub Discussions](https://github.com/ishaibu/hostcap-screen/discussions).
+Please report bugs as [issues](https://github.com/ishaibu/hostcap-screen/issues).
 
 ## License
 

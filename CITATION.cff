@@ -8,6 +8,14 @@ authors:
     orcid: "https://orcid.org/0009-0009-5942-9702"
 version: 0.1.0
 date-released: "2026-12-06"
+doi: 10.5281/zenodo.24880850
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24880850
+    description: All versions (resolves to the latest)
+  - type: doi
+    value: 10.5281/zenodo.24880851
+    description: Version 0.1.0
 license: GPL-3.0-or-later
 repository-code: "https://github.com/ishaibu/hostcap-screen"
 keywords:

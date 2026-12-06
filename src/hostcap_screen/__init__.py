@@ -1,5 +1,5 @@
 """HostCap-Screen: transmission injection capability screening."""
 
 __version__ = "0.1.0"
-# Zenodo DOI, set at release. The dashboard footer shows it when set.
-__doi__ = None
+# Zenodo concept DOI (all versions). The dashboard footer links to it.
+__doi__ = "10.5281/zenodo.24880850"
