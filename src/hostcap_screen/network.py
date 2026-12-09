@@ -52,7 +52,10 @@ def add_bus_labels(net) -> None:
 def label_to_index(net, label: str) -> int:
     hits = net.bus.index[net.bus["label"] == str(label)]
     if len(hits) != 1:
-        raise KeyError(f"Bus label '{label}' not found (or not unique)")
+        labels = list(net.bus["label"])
+        sample = ", ".join(labels[:5]) + (" …" if len(labels) > 5 else "")
+        raise ValueError(f"Bus {label} is not in the network (bus labels are, for example: {sample}). "
+                         "For PSS/E cases use the PSS/E bus numbers.")
     return int(hits[0])
 
 
@@ -85,16 +88,17 @@ def load_psse(path) -> object:
     import math
     import warnings
 
-    from .psse import compare_power_flow, load_raw
+    from .psse import compare_power_flow, generators_table, load_raw, loading_limits
 
-    with warnings.catch_warnings():
+    from .psse import _quiet_native
+    with warnings.catch_warnings(), _quiet_native():
         warnings.simplefilter("ignore")
         net, report, ps = load_raw(path)
     # short-circuit data notes (X''d) belong to fault studies, not to this tool
     notes = [x for x in report.notes if "X''d" not in x]
 
     # --- generator active power limits ------------------------------------
-    g = ps.get_generators(all_attributes=True)
+    g = generators_table(ps)
     lim = {f"gen {i.strip()}": (float(r["min_p"]), float(r["max_p"])) for i, r in g.iterrows()}
     for table in ("gen", "sgen"):
         df = net[table]
@@ -102,7 +106,7 @@ def load_psse(path) -> object:
         df["max_p_mw"] = [lim.get(nm, (0.0, p))[1] for nm, p in zip(df["name"], df["p_mw"])]
 
     # --- thermal ratings from PowSyBl permanent current limits ------------
-    ol = ps.get_operational_limits().reset_index()
+    ol = loading_limits(ps)
     ol = ol[(ol["type"] == "CURRENT") & (ol["name"] == "permanent_limit") & (ol["value"] > 0)]
     amps = {}
     for _, r in ol.iterrows():
@@ -154,7 +158,8 @@ def load_psse(path) -> object:
                      "for overloads.")
     notes.append("Normal rating = PSS/E RATEA. Emergency rating = the criteria's emergency percent of RATEA "
                  "(RATEB is not read in this version).")
-    cmp = compare_power_flow(net, ps)
+    with _quiet_native():
+        cmp = compare_power_flow(net, ps)
     if cmp.converged:
         notes.append(f"Import check: re-solved power flow matches PowSyBl's solution of the case within "
                      f"{cmp.max_dv_pu:.1e} pu voltage and {cmp.max_dangle_deg:.1e} degrees angle "

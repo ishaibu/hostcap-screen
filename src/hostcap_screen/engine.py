@@ -9,6 +9,7 @@ largest output (within a tolerance) with no new or worsened violations.
 from __future__ import annotations
 
 import copy
+import re
 import math
 import time
 import warnings
@@ -77,6 +78,7 @@ class Screener:
         tol_mw: float = 1.0,
         include_gen_outages: bool = True,
         next_limit: bool = True,
+        enforce_q_limits: bool = True,
     ):
         if redispatch not in REDISPATCH_MODES:
             raise ValueError(f"redispatch must be one of {REDISPATCH_MODES}")
@@ -97,6 +99,14 @@ class Screener:
         self.tol = float(tol_mw)
         self.base = copy.deepcopy(net)
         self.next_limit = next_limit
+        # Generator reactive power limits are enforced in every load flow by
+        # default, as in a PSS/E power flow and in the .raw import check.
+        self.enforce_q = bool(enforce_q_limits)
+        for col, fill in (("min_q_mvar", -1e9), ("max_q_mvar", 1e9)):
+            if col not in self.base.gen:
+                self.base.gen[col] = fill
+            self.base.gen[col] = self.base.gen[col].astype(float).fillna(fill)
+        self.t3w = {}                  # three-winding transformer id -> its winding (trafo) indices
         self.vc_buses = voltage_controlled_buses(self.base)
 
         # Slack generators set the system reference and balance the rest, so
@@ -149,15 +159,23 @@ class Screener:
         self._runpp(self.base)
 
     # ------------------------------------------------------------------ helpers
-    @staticmethod
-    def _runpp(net) -> bool:
+    def _runpp(self, net) -> bool:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                pp.runpp(net, numba=HAS_NUMBA, max_iteration=30)
+                pp.runpp(net, numba=HAS_NUMBA, max_iteration=30, enforce_q_lims=self.enforce_q)
             return True
         except pp.LoadflowNotConverged:
             return False
+
+    def _oid(self, state) -> str:
+        """Map ids of the element(s) taken out by an outage; '' for the base case."""
+        kind, idx = state
+        if kind == "base":
+            return ""
+        if kind == "trafo3w":
+            return ",".join(f"trafo:{i}" for i in self.t3w[idx])
+        return f"{kind}:{idx}"
 
     def _lbl(self, bus_idx) -> str:
         return str(self.base.bus.at[int(bus_idx), "label"])
@@ -171,6 +189,11 @@ class Screener:
         if kind == "line":
             row = self.base.line.loc[idx]
             return f"Outage of line {self._lbl(row.from_bus)}-{self._lbl(row.to_bus)} (#{idx})"
+        if kind == "trafo3w":
+            return f"Outage of three-winding transformer {idx}"
+        if kind == "impedance":
+            row = self.base.impedance.loc[idx]
+            return f"Outage of branch {self._lbl(row.from_bus)}-{self._lbl(row.to_bus)} (impedance #{idx})"
         row = self.base.trafo.loc[idx]
         return f"Outage of transformer {self._lbl(row.hv_bus)}-{self._lbl(row.lv_bus)} (#{idx})"
 
@@ -183,12 +206,25 @@ class Screener:
         """
         cons, skipped = [], []
         candidates = [("line", i) for i in self.base.line.index[self.base.line.in_service]]
-        candidates += [("trafo", i) for i in self.base.trafo.index[self.base.trafo.in_service]]
+        # A three-winding transformer is modeled as three windings joined at a star
+        # bus (PSS/E import). It trips as one element, so its windings form one outage.
+        for i in self.base.trafo.index[self.base.trafo.in_service]:
+            m = re.match(r"^transformer (.+) winding \d+$", str(self.base.trafo.at[i, "name"]))
+            if m:
+                self.t3w.setdefault(m.group(1), []).append(i)
+            else:
+                candidates.append(("trafo", i))
+        candidates += [("trafo3w", tid) for tid in self.t3w]
+        if len(self.base.impedance):
+            candidates += [("impedance", i) for i in self.base.impedance.index[self.base.impedance.in_service]]
         load_buses = set(self.base.load.loc[self.base.load.in_service & (self.base.load.p_mw.abs() > 0), "bus"].astype(int))
         gen_buses = set(self.base.gen.loc[self.gen_idx, "bus"].astype(int))
+        fictitious = {b for b, nm in zip(self.base.bus.index, self.base.bus["name"]) if str(nm).startswith("star ")}
         for state in candidates:
             self._apply_outage(self.base, state, out=True)
-            unsupplied = set(top.unsupplied_buses(self.base))
+            # Star buses of three-winding transformers are internal model points:
+            # cutting one off when its own transformer trips is not islanding.
+            unsupplied = set(top.unsupplied_buses(self.base)) - fictitious
             self._apply_outage(self.base, state, out=False)
             if not unsupplied:
                 cons.append(state)
@@ -218,6 +254,9 @@ class Screener:
         kind, idx = state
         if kind == "base":
             return
+        if kind == "trafo3w":
+            net.trafo.loc[self.t3w[idx], "in_service"] = not out
+            return
         if kind != "gen":
             getattr(net, kind).at[idx, "in_service"] = not out
             return
@@ -238,7 +277,7 @@ class Screener:
         """Return ([(key, Violation)], {key: exceedance}) for a solved network."""
         contingency = state != BASE
         cond = self.state_name(state)
-        oid = "" if state == BASE else f"{state[0]}:{state[1]}"
+        oid = self._oid(state)
         viols, emap = [], {}
 
         vm = net.res_bus.vm_pu
@@ -324,12 +363,16 @@ class Screener:
         if plant_gen is not None:
             work.gen.at[plant_gen, "in_service"] = True
             work.gen.at[plant_gen, "p_mw"] = p_mw
+            work.gen.at[plant_gen, "min_q_mvar"] = -qmax
+            work.gen.at[plant_gen, "max_q_mvar"] = qmax
             work.sgen.at[plant_sgen, "in_service"] = False
             if not self._runpp(work):
                 return False, None, False
             q = float(work.res_gen.at[plant_gen, "q_mvar"])
             if abs(q) <= qmax + 1e-6:
-                return True, q, False
+                # With limits enforced, pandapower holds Q at the limit itself.
+                at_limit = qmax > 1e-9 and abs(abs(q) - qmax) <= 1e-4 * max(1.0, qmax)
+                return True, q, at_limit
             # Reactive limit reached: hold Q at the limit, bus voltage floats
             work.gen.at[plant_gen, "in_service"] = False
             q = math.copysign(qmax, q)
@@ -359,7 +402,7 @@ class Screener:
             if ok:
                 new = self._new_violations(work, state)
             else:
-                oid = "" if state == BASE else f"{state[0]}:{state[1]}"
+                oid = self._oid(state)
                 new = [Violation("non_convergence", "Load flow", self.state_name(state), math.nan, math.nan, math.inf, "", oid)]
             if state == BASE:
                 q_base, qlim_base = q, qlim

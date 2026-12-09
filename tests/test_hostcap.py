@@ -7,6 +7,8 @@ import pandapower as pp
 import pytest
 
 from hostcap_screen.criteria import Criteria, load_criteria
+from hostcap_screen.cli import main
+from hostcap_screen.dashboard import write_dashboard
 from hostcap_screen.engine import Screener
 from hostcap_screen.network import add_bus_labels, load_network
 from hostcap_screen.redispatch import proportional_pickup, proportional_reduction, redispatch_headroom
@@ -130,7 +132,7 @@ def test_ieee39_independent_recheck(ieee39):
         n.gen.p_mw *= scale
         pp.create_sgen(n, int(n.bus.index[n.bus.label == "16"][0]), p_mw=p, q_mvar=0.0)
         n.line.at[out_idx, "in_service"] = False
-        pp.runpp(n, numba=False)
+        pp.runpp(n, numba=False, enforce_q_lims=True)
         return n.res_line.at[line_idx, "loading_percent"]
 
     # Guarantee: the reported value is feasible, and the true limit lies
@@ -176,7 +178,7 @@ def test_dashboard_matches_results_and_is_safe(tmp_path, ieee39):
     out = tmp_path / "d.html"
     write_dashboard(out, s, res)
     html = out.read_text(encoding="utf-8")
-    assert html.count("</script>") == 2                       # only the page's own two script tags
+    assert html.count("</script>") == 3                       # theme, data and app scripts only
     assert "[hidden]{display:none!important}" in html         # single-run pages hide the results switch
     d = _embedded(html)
     rows = d["sets"][0]["rows"]
@@ -185,7 +187,7 @@ def test_dashboard_matches_results_and_is_safe(tmp_path, ieee39):
     assert rows[1]["nx"] == (None if res[1].next_mw is None else round(res[1].next_mw, 1))
     assert rows[1]["b"]["ff"] == res[1].binding.flow_from
     assert set(d["map"]["gens"].values()) <= {n["bus"] for n in d["map"]["nodes"]}
-    assert "Shaibu Ibrahim" in d["author"] and d["license"] == "GPL-3.0"
+    assert "Shaibu Ibrahim" in d["author"] and d["license"] == "GPL-3.0-or-later"
     assert len(d["map"]["nodes"]) == 39 and "one-line drawing" in d["map"]["note"]
 
 
@@ -220,7 +222,7 @@ def test_next_limit_independent_recheck(ieee39):
     nb = r.next_binding
     assert nb is not None and nb.element_id != r.binding.element_id
     ref = load_network("ieee39")
-    pp.runpp(ref, numba=False)
+    pp.runpp(ref, numba=False, enforce_q_lims=True)
     b17 = int(ref.bus.index[ref.bus.label == "17"][0])
     v17 = float(ref.res_bus.vm_pu.at[b17])                      # pre-project voltage held by the plant
 
@@ -232,7 +234,7 @@ def test_next_limit_independent_recheck(ieee39):
             kind, i = outage_id.split(":")
             assert kind in ("line", "trafo")
             getattr(n, kind).at[int(i), "in_service"] = False
-        pp.runpp(n, numba=False)
+        pp.runpp(n, numba=False, enforce_q_lims=True)
         assert abs(n.res_gen.at[g, "q_mvar"]) <= math.tan(math.acos(0.95)) * p + 1e-6   # within +/-0.95 pf
         return n
 
@@ -310,7 +312,6 @@ def test_raw_wscc9_independent_recheck(raw9):
     r = s.screen_bus("9")
     assert r.binding is not None and r.binding.kind == "thermal_trafo"
     t = int(r.binding.element_id.split(":")[1])
-    kind, oi = r.binding.outage_id.split(":")
 
     def loading(p):
         n = load_network(str(DATA / "wscc9_3wxfr.raw"))
@@ -318,9 +319,64 @@ def test_raw_wscc9_independent_recheck(raw9):
         p0 = n.gen.loc[movable, "p_mw"]
         n.gen.loc[movable, "p_mw"] = p0 * (1 - p / p0.sum())   # proportional (all minimums are 0 here)
         pp.create_sgen(n, int(n.bus.index[n.bus.label == "9"][0]), p_mw=p, q_mvar=0.0)
-        getattr(n, kind).at[int(oi), "in_service"] = False
-        pp.runpp(n, numba=False)
+        for part in r.binding.outage_id.split(","):             # a three-winding unit trips as a group
+            k, i = part.split(":")
+            getattr(n, k).at[int(i), "in_service"] = False
+        pp.runpp(n, numba=False, enforce_q_lims=True)
         return n.res_trafo.at[t, "loading_percent"] * n.trafo.at[t, "sn_mva"] / n.trafo.at[t, "hc_rating_mva"]
 
     assert loading(r.capability_mw) <= 100.0 + 1e-6
     assert loading(r.capability_mw + 2.0) > 100.0
+
+
+# ---- reactive limits, three-winding grouping, error handling, dashboard ----
+
+def test_generator_q_limits_enforced_by_default(ieee39):
+    on = Screener(ieee39, Criteria(), tol_mw=1.0, next_limit=False)
+    off = Screener(ieee39, Criteria(), tol_mw=1.0, next_limit=False, enforce_q_limits=False)
+    assert on.enforce_q and not off.enforce_q
+    a, b = on.screen_bus("4").capability_mw, off.screen_bus("4").capability_mw
+    assert a < b                                    # reactive-limited result is lower, never higher
+
+
+def test_raw_three_winding_trips_as_one_element(raw9):
+    s = Screener(raw9, Criteria(), next_limit=False)
+    names = [s.state_name(c) for c in s.contingencies]
+    groups = [n for n in names if n.startswith("Outage of three-winding transformer")]
+    assert len(groups) == 1
+    assert not any("winding" in n and "three-winding" not in n for n in names)   # no single-winding outages
+    assert not any(sk.startswith("Outage of three-winding") for sk, _ in s.skipped)  # star bus is not islanding
+
+
+def test_bad_bus_label_is_a_clear_error(ieee39):
+    s = Screener(ieee39, Criteria())
+    with pytest.raises(ValueError, match="not in the network"):
+        s.screen_bus("999")
+
+
+def test_criteria_file_with_bom_and_missing_file(tmp_path):
+    f = tmp_path / "c.yaml"
+    f.write_bytes("\ufeffthermal_normal_pct: 95\n".encode("utf-8"))
+    assert load_criteria(f).thermal_normal_pct == 95
+    with pytest.raises(FileNotFoundError):
+        load_criteria(tmp_path / "missing.yaml")
+    g = tmp_path / "bad.yaml"
+    g.write_text("thermal_normal_pct: [1, 2\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_criteria(g)
+
+
+def test_cli_errors_are_one_line(tmp_path, capsys):
+    rc = main(["run", "--buses", "999", "--out", str(tmp_path / "o")])
+    err = capsys.readouterr().err
+    assert rc == 2 and err.startswith("Error:") and "Traceback" not in err
+
+
+def test_dashboard_theme_zoom_and_csv_guard(tmp_path, ieee39):
+    s = Screener(ieee39, Criteria(), tol_mw=5.0, next_limit=False)
+    out = tmp_path / "d.html"
+    write_dashboard(out, s, [s.screen_bus("39")])
+    html = out.read_text(encoding="utf-8")
+    for token in ('data-theme="dark"', "hcs-theme", 'data-z="in"', 'data-z="fit"', "bfind", "selbar"):
+        assert token in html
+    assert r"!/^[-+]?\d+(\.\d+)?$/.test(v)" in html     # negative numbers are never prefixed in CSV

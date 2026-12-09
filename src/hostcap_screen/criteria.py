@@ -111,13 +111,25 @@ def load_criteria(path: Optional[str | Path] = None) -> Criteria:
         crit = Criteria()
         crit.validate()
         return crit
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Criteria file not found: {path}")
+    try:
+        # utf-8-sig also reads files saved with a byte-order mark (PowerShell Out-File)
+        data = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
+    except yaml.YAMLError as err:
+        raise ValueError(f"Criteria file {p.name} is not valid YAML: {err}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"Criteria file {p.name} must contain 'key: value' lines")
     known = set(Criteria.__dataclass_fields__)
     unknown = set(data) - known
     if unknown:
-        raise ValueError(f"Unknown criteria keys in {path}: {sorted(unknown)}")
-    bands = [VoltageBand(**b) for b in data.pop("voltage_bands", []) or []]
-    overrides = {str(k): v for k, v in (data.pop("bus_overrides", {}) or {}).items()}
-    crit = Criteria(**data, voltage_bands=bands, bus_overrides=overrides)
-    crit.validate()
+        raise ValueError(f"Unknown criteria keys in {p.name}: {sorted(unknown)}")
+    try:
+        bands = [VoltageBand(**b) for b in data.pop("voltage_bands", []) or []]
+        overrides = {str(k): v for k, v in (data.pop("bus_overrides", {}) or {}).items()}
+        crit = Criteria(**data, voltage_bands=bands, bus_overrides=overrides)
+        crit.validate()
+    except TypeError as err:
+        raise ValueError(f"Criteria file {p.name}: a value or key has the wrong form ({err})") from None
     return crit

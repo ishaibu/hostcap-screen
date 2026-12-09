@@ -6,8 +6,8 @@ authors:
   - family-names: Ibrahim
     given-names: Shaibu
     orcid: "https://orcid.org/0009-0009-5942-9702"
-version: 0.1.0
-date-released: "2026-12-06"
+version: 0.1.1
+date-released: "2026-12-09"
 doi: 10.5281/zenodo.24880850
 identifiers:
   - type: doi

@@ -21,7 +21,7 @@ from .report import DISCLAIMER
 
 FIXED_LAYOUTS = {"IEEE 39-bus (pandapower case39)": "layout_ieee39.yaml"}
 AUTHOR = "Shaibu Ibrahim, P.E."
-LICENSE = "GPL-3.0"
+LICENSE = "GPL-3.0-or-later"
 
 
 # ------------------------------------------------------------------ map data
@@ -114,6 +114,7 @@ def dataset(name, screener, results):
             "pmax": screener.pmax, "tol": screener.tol,
             "headroom": None if math.isinf(screener.headroom) else _num(screener.headroom, 1),
             "genout": bool(screener.include_gen_outages), "next": bool(screener.next_limit),
+            "qlim": bool(getattr(screener, "enforce_q", False)),
         },
         "criteria": {
             "profile": c.profile_name,
@@ -163,17 +164,27 @@ TEMPLATE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>__TITLE__</title>
+<script>try{var t=localStorage.getItem("hcs-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
 <style>
-:root{--bg:#fff;--fg:#1d2939;--muted:#667085;--line:#e4e7ec;--card:#f8f9fb;--page:#eef1f4;--accent:#0a9396;
+:root{--link:#077a7d;--bg:#fff;--fg:#1d2939;--muted:#667085;--line:#e4e7ec;--card:#f8f9fb;--page:#eef1f4;--accent:#0a9396;
 --ok:#079455;--okbg:#ecfdf3;--wk:#dc6803;--wkbg:#fffaeb;--vw:#d92d20;--vwbg:#fef3f2;
 --side:#2b2a5e;--side-on:#3b3a7a;--side-fg:#d9d8f0;--side-mut:#a9a7d6;--side-hl:#a5a3ff;
 --th:#4b48a8;--vo:#0a9396;--nl:#98a2b3;
 --c0:#e3e2f6;--c1:#bdbaeb;--c2:#8f8ad8;--c3:#5d58bb;--c4:#2b2a5e;--cs:#6e6ab8}
-@media (prefers-color-scheme:dark){:root{--bg:#101828;--fg:#f2f4f7;--muted:#98a2b3;--line:#344054;--card:#1d2939;--page:#0b1220;
+/* Dark theme: chosen with the Auto/Light/Dark switch, or following the device in Auto */
+:root[data-theme=dark]{--link:#2bb3b6;--bg:#101828;--fg:#f2f4f7;--muted:#98a2b3;--line:#344054;--card:#1d2939;--page:#0b1220;
 --okbg:#0b3321;--wkbg:#3a2508;--vwbg:#3b1512;--side:#1c1b42;--side-on:#2c2b62;--th:#8a87e8;--vo:#3cc2c4;
---c0:#34336a;--c1:#4c49a0;--c2:#6f6bd2;--c3:#9f9bf2;--c4:#d6d4ff;--cs:#8a87e8}}
+--c0:#34336a;--c1:#4c49a0;--c2:#6f6bd2;--c3:#9f9bf2;--c4:#d6d4ff;--cs:#8a87e8;color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--link:#2bb3b6;--bg:#101828;--fg:#f2f4f7;--muted:#98a2b3;--line:#344054;--card:#1d2939;--page:#0b1220;
+--okbg:#0b3321;--wkbg:#3a2508;--vwbg:#3b1512;--side:#1c1b42;--side-on:#2c2b62;--th:#8a87e8;--vo:#3cc2c4;
+--c0:#34336a;--c1:#4c49a0;--c2:#6f6bd2;--c3:#9f9bf2;--c4:#d6d4ff;--cs:#8a87e8;color-scheme:dark}}
+:root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}
-html,body{margin:0}
+html,body{margin:0}html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+.theme{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.theme button{font:inherit;font-size:13px;padding:6px 10px;border:0;background:var(--bg);color:var(--fg);cursor:pointer}
+.theme button+button{border-left:1px solid var(--line)}
+.theme button[aria-pressed=true]{background:var(--accent);color:#fff;font-weight:600}
 body{font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--fg);background:var(--page)}
 h1,h2,h3{line-height:1.25;margin:0}
 .skip{position:absolute;left:-999px}.skip:focus{left:8px;top:8px;z-index:20;background:var(--bg);padding:6px 10px}
@@ -221,13 +232,22 @@ body:not(.v-overview) .card{padding:6px 12px}body:not(.v-overview) .card .v{font
 .panel p.note{font-size:13px;color:var(--muted);margin:2px 0 10px}
 .ov{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr);gap:14px;align-items:start}
 .ov .panel+.panel{margin-top:0}
-.mapwrap{border-radius:8px;background:var(--card);overflow:hidden}
-svg.netmap{display:block;width:100%;height:auto}
+.mapwrap{border-radius:8px;background:var(--card);overflow:hidden;position:relative}
+svg.netmap{display:block;width:100%;height:auto;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+svg.netmap.zoomed{touch-action:none;cursor:grab}svg.netmap.dragging{cursor:grabbing}
+.netmap line{vector-effect:non-scaling-stroke}
 .netmap .e{stroke:var(--nl);stroke-width:2;fill:none}.netmap .e.t{stroke-dasharray:4 4}
+.zbtns{position:absolute;top:8px;right:8px;display:flex;flex-direction:column;gap:6px;z-index:2}
+.zbtns button{font:600 17px/1 system-ui,sans-serif;width:38px;height:38px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.zbtns button.fit{font-size:11px}
+.zhint{position:absolute;left:8px;bottom:8px;font-size:11.5px;color:var(--muted);background:var(--bg);border-radius:6px;padding:2px 7px;opacity:.9;pointer-events:none}
+.bfind{font:inherit;font-size:13px;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--fg);width:110px}
+.selbar{display:none;margin-top:10px;padding:9px 12px;border:1px solid var(--line);border-left:4px solid var(--side);border-radius:8px;background:var(--bg);font-size:13.5px}
+.selbar b{font-variant-numeric:tabular-nums}.selbar a{color:var(--link);font-weight:600;white-space:nowrap}
 .netmap .e.bind{stroke:var(--vw);stroke-width:6;stroke-linecap:round;animation:bindpulse 1.6s ease-in-out infinite}
 .netmap .ants{stroke:#fff;stroke-width:2;stroke-dasharray:6 10;fill:none;pointer-events:none;animation:flow .9s linear infinite}
 .netmap .e.out{stroke:var(--fg);stroke-width:3;stroke-dasharray:2 6;animation:fadeout 1.2s ease forwards}
-.netmap .xmark{font-size:16px;font-weight:700;fill:var(--fg);stroke:var(--card);stroke-width:3px;paint-order:stroke;text-anchor:middle;dominant-baseline:central}
+.netmap .xmark{font-weight:700;fill:var(--fg);stroke:var(--card);stroke-width:3px;paint-order:stroke;text-anchor:middle;dominant-baseline:central}
 .netmap .halo{fill:none;stroke:var(--vw);stroke-width:2.5;transform-box:fill-box;transform-origin:center;display:none;pointer-events:none}
 .netmap g.bus.hl .halo{display:block;animation:pulse 1.8s ease-out infinite}
 .mctl{display:flex;gap:10px 14px;flex-wrap:wrap;align-items:center;margin:0 0 10px;font-size:13px}
@@ -241,10 +261,10 @@ svg.netmap{display:block;width:100%;height:auto}
 .bars .tr .br{position:relative;z-index:1}
 .netmap g.bus{cursor:pointer}.netmap .hit{fill:transparent}
 .netmap .node{stroke:var(--cs);stroke-width:1.5;transition:fill .35s ease}
-.netmap g.bus.sel .node{stroke:var(--fg);stroke-width:3}
+.netmap g.bus.sel .node{stroke:var(--fg)}
 .netmap g.bus.vb .ring{stroke:var(--vw);stroke-width:3;fill:none}
-.netmap text{font-size:11px;fill:var(--muted);paint-order:stroke;stroke:var(--card);stroke-width:3px}
-.netmap text.mw{font-size:10px;font-weight:600;fill:var(--fg)}
+.netmap text{fill:var(--muted);paint-order:stroke;stroke:var(--card);stroke-width:3px;stroke-linejoin:round}
+.netmap text.mw{font-weight:600;fill:var(--fg)}
 .legend{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-top:8px;align-items:center}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:4px;vertical-align:-1px}
 .legend i.sq{border-radius:2px}.legend i.ln{width:18px;height:0;border-radius:0;border-top:4px solid var(--vw)}
@@ -258,7 +278,7 @@ svg.netmap{display:block;width:100%;height:auto}
 .pill{display:inline-block;font-size:11.5px;font-weight:600;border-radius:999px;padding:1px 8px;white-space:nowrap}
 .pill.th{background:color-mix(in srgb,var(--th) 15%,transparent);color:var(--th)}
 .pill.vo{background:color-mix(in srgb,var(--vo) 15%,transparent);color:var(--vo)}
-.pill.nl{background:var(--card);color:var(--muted)}
+.pill.nl{background:var(--card);color:var(--muted)}.pill.nc{background:var(--vwbg);color:var(--vw)}
 .pill.wk{background:var(--wkbg);color:var(--wk)}.pill.vw{background:var(--vwbg);color:var(--vw)}
 .tw{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:13.5px}
@@ -273,13 +293,14 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover td{background:var(--card)}tr.
 .bars .nm{white-space:nowrap;font-weight:600}
 .bars .tr{height:14px;background:var(--card);border-radius:4px;position:relative;overflow:hidden;cursor:pointer}
 .bars .br{height:100%;border-radius:4px}
-.bars .br.th{background:var(--th)}.bars .br.vo{background:var(--vo)}.bars .br.nl{background:var(--nl)}
+.bars .br.th{background:var(--th)}.bars .br.vo{background:var(--vo)}.bars .br.nl{background:var(--nl)}.bars .br.nc{background:var(--vw)}
 .bars .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;font-size:14px}
 .kv dt{color:var(--muted)}.kv dd{margin:0}
 ul.plain{margin:4px 0;padding-left:18px;font-size:14px}
 .disc{font-size:13px;background:var(--card);border-left:4px solid var(--accent);padding:8px 12px;border-radius:4px;margin-bottom:12px}
 .pfoot{padding:12px 22px 18px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);background:var(--bg)}
+.pfoot a{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 @keyframes fade{from{opacity:0}}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
 @keyframes grow{from{width:0}}
@@ -307,10 +328,23 @@ body.intro .bars .br{animation:grow .8s cubic-bezier(.2,.8,.2,1) both}
  .kv{grid-template-columns:minmax(0,1fr)}.kv dd{margin-bottom:6px;overflow-wrap:anywhere}
  .disc,.panel p,.why{overflow-wrap:anywhere}
  .views,.kpis,.dhead,.chips{padding-left:12px;padding-right:12px}
+ .selbar{display:block}
+ .dhead h1{font-size:16px}
+ .cards{grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+ .card .v{font-size:19px}
+ #rt th:first-child,#rt td:first-child{position:sticky;left:0;background:var(--bg);z-index:1}
+ #rt tr.sel td:first-child{background:var(--card)}
+}
+@media (max-width:480px){
+ .dbtn,.theme button,select{font-size:12.5px;padding:5px 8px}
+ .panel{padding:12px}.views{padding-top:10px}
+ .psl{width:150px}
 }
 @media print{
  *{animation:none!important;transition:none!important}
- .side,.dbtns,.tools,.mctl .seg,.psl{display:none!important}.app{display:block}.dtop{position:static;border-bottom:1px solid #999}
+ :root,:root[data-theme=dark]{--link:#077a7d;--bg:#fff;--fg:#1d2939;--muted:#667085;--line:#e4e7ec;--card:#f8f9fb;--page:#fff;--side:#2b2a5e;--th:#4b48a8;--vo:#0a9396;
+  --c0:#e3e2f6;--c1:#bdbaeb;--c2:#8f8ad8;--c3:#5d58bb;--c4:#2b2a5e;--cs:#6e6ab8;--okbg:#ecfdf3;--wkbg:#fffaeb;--vwbg:#fef3f2;color-scheme:light}
+ .side,.dbtns,.tools,.mctl,.zbtns,.zhint,.selbar{display:none!important}.app{display:block}.dtop{position:static;border-bottom:1px solid #999}
  body{background:#fff}.view{display:block!important;break-before:page}.view:first-child{break-before:auto}
  .panel{break-inside:avoid}.ov{grid-template-columns:1fr}.tw{overflow:visible}
 }
@@ -332,6 +366,7 @@ body.intro .bars .br{animation:grow .8s cubic-bezier(.2,.8,.2,1) both}
    <div><h1>Hosting capacity screening results</h1><div class="meta" id="meta"></div></div>
    <div class="dbtns">
     <label class="setsw" id="setsw" hidden>Results <select id="setsel"></select></label>
+    <div class="theme" role="group" aria-label="Color theme"><button type="button" data-theme="auto" title="Follow the device setting">Auto</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button></div>
     <button class="dbtn" id="csv" type="button">Download CSV</button>
     <button class="dbtn" id="prt" type="button">Print / PDF</button>
    </div>
@@ -355,8 +390,8 @@ const f0=x=>x==null?"–":Number(x).toLocaleString("en-US",{maximumFractionDigit
 const f3=x=>x==null?"–":Number(x).toFixed(3);
 const unit=k=>k&&k.startsWith("voltage")?"pu":"%";
 const fv=(v,k)=>v==null?"–":(unit(k)==="pu"?Number(v).toFixed(4)+" pu":Number(v).toFixed(2)+" %");
-const typ=r=>!r.b?"nl":(r.b.kind.startsWith("voltage")?"vo":(r.b.kind.startsWith("thermal")?"th":"nl"));
-const TYPN={th:"Thermal",vo:"Voltage",nl:"No network limit"};
+const typ=r=>!r.b?"nl":(r.b.kind.startsWith("voltage")?"vo":(r.b.kind.startsWith("thermal")?"th":(r.b.kind==="non_convergence"?"nc":"nl")));
+const TYPN={th:"Thermal",vo:"Voltage",nc:"Did not converge",nl:"No network limit"};
 const KIND={voltage_low:"Low voltage",voltage_high:"High voltage",thermal_line:"Line overload",thermal_trafo:"Transformer overload",non_convergence:"Load flow did not converge"};
 const VIEWS=[["overview","Overview"],["map","Network map"],["rank","Rankings"],["table","Results table"],["pre","Pre-existing issues"],["outages","Outages"],["method","Method & assumptions"]];
 
@@ -383,6 +418,7 @@ function shell(){
   ["Redispatch",st.redispatch==="proportional"?"proportional":"slack only"],
   ["Reactive",st.reactive==="voltage"?"voltage control ±"+st.pf+" pf":"unity pf"],
   ["Pre-existing",S.policy==="worsen"?"strict":"ignored"],
+  ["Generator Q limits",st.qlim?"enforced":"not enforced"],
   ["Criteria",c.profile.length>34?c.profile.slice(0,32)+"…":c.profile]
  ].map(([k,v])=>`<span class="chip">${esc(k)}: <b>${esc(v)}</b></span>`).join("");
  if(D.sets.length>1){$("setsw").hidden=false;$("setsel").innerHTML=D.sets.map((s,i)=>`<option value="${i}">${esc(s.name)}</option>`).join("");$("setsel").value=String(D.sets.indexOf(S));}
@@ -422,34 +458,59 @@ function cards(){
  $("cards").innerHTML=C.map(([k,v,c,s])=>`<div class="card"><div class="k">${esc(k)}</div><div class="v ${c}">${esc(v)}</div><div class="sub">${esc(s)}</div></div>`).join("");
 }
 
-/* ---------- network map ---------- */
-function mapSVG(big){
- const M=D.map, W=900, H=Math.max(380,Math.round(W*M.h/Math.max(M.w,.01)*0.92)), P=34;
- const sx=x=>P+x/Math.max(M.w,.01)*(W-2*P), sy=y=>P+y/Math.max(M.h,.01)*(H-2*P);
- const pos={};M.nodes.forEach(n=>pos[n.bus]=[sx(n.x),sy(n.y)]);
+/* ---------- network map ----------
+   Zoom and pan change the SVG viewBox. Bus dots, labels and lines are sized
+   for the screen (not the drawing), so they stay readable on phones; labels
+   appear once there is room for them. Zoom state survives re-renders. */
+const MW_=900;
+const MH_=()=>{const M=D.map;return Math.max(380,Math.round(MW_*M.h/Math.max(M.w,.01)*0.92));};
+const ZM={};
+function zstate(key){return ZM[key]||(ZM[key]={s:1,cx:MW_/2,cy:MH_()/2});}
+function vbox(z){const H=MH_(),w=MW_/z.s,h=H/z.s;const x=Math.min(Math.max(z.cx-w/2,0),MW_-w),y=Math.min(Math.max(z.cy-h/2,0),H-h);z.cx=x+w/2;z.cy=y+h/2;return [x,y,w,h];}
+function mapPx(key){const el=document.querySelector('.mapwrap[data-k="'+key+'"]');const w=el&&el.clientWidth;return w>0?w:Math.min(Math.max(window.innerWidth-40,280),900);}
+function busPos(){const M=D.map,H=MH_(),P=34,sx=x=>P+x/Math.max(M.w,.01)*(MW_-2*P),sy=y=>P+y/Math.max(M.h,.01)*(H-2*P);const pos={};M.nodes.forEach(n=>pos[n.bus]=[sx(n.x),sy(n.y)]);return pos;}
+function mapSVG(big,key){
+ const M=D.map, H=MH_(), z=zstate(key), [vx,vy,vw,vh]=vbox(z);
+ const eff=mapPx(key)*z.s/MW_;                       /* screen px per drawing unit */
+ const clamp=(v,a,b)=>Math.min(Math.max(v,a),b);
+ const rad=clamp(6.5/eff,big?8:7,18), fs=clamp(11.5/eff,9,40), fsm=clamp(10.5/eff,8,36);
+ const showLbl=eff>=0.5, showMW=big&&eff>=0.7, hit=Math.max(rad+3,Math.min(21/eff,30));
+ const pos=busPos();
  const byBus={};S.rows.forEach(r=>byBus[r.bus]=r);
  const cur=sel?byBus[sel]:null, b=cur&&cur.b?cur.b:null, bid=b?b.eid:"", oid=b?b.oid:"";
+ const outs=new Set(oid&&!oid.startsWith("gen:")?oid.split(","):[]);
  const outGenBus=oid.startsWith("gen:")?M.gens[oid]:null, low=lowest5();
  const ne=Math.max(M.edges.length,1), nn=Math.max(M.nodes.length,1);
- let s=`<svg class="netmap" viewBox="0 0 ${W} ${H}" role="img" aria-label="Network map, buses colored by injection capability"><g>`, top="";
+ let s=`<svg class="netmap${z.s>1.001?" zoomed":""}" data-k="${key}" viewBox="${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}" role="img" aria-label="Network map, buses colored by injection capability"><g>`, top="";
  M.edges.forEach((e,i)=>{const a=pos[e.a],c=pos[e.b];if(!a||!c)return;
-  const isB=e.id===bid, isO=e.id===oid;
+  const isB=e.id===bid, isO=outs.has(e.id);
   const cls="e"+(e.t?" t":"")+(isB?" bind":"")+(isO?" out":"");
   const d=`style="animation-delay:${Math.round(i*700/ne)}ms"`;
   s+=`<line class="${cls}" ${isB||isO?"":d} x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${c[0].toFixed(1)}" y2="${c[1].toFixed(1)}"><title>${esc((e.t?"Transformer ":"Line ")+e.a+"-"+e.b)}</title></line>`;
   if(isB){/* moving dashes run from the bus the power flows from */
    const [p1,p2]=b.ff===e.b?[c,a]:[a,c];
    top+=`<line class="ants" x1="${p1[0].toFixed(1)}" y1="${p1[1].toFixed(1)}" x2="${p2[0].toFixed(1)}" y2="${p2[1].toFixed(1)}"/>`;}
-  if(isO)top+=`<text class="xmark" x="${((a[0]+c[0])/2).toFixed(1)}" y="${((a[1]+c[1])/2).toFixed(1)}">✕</text>`;});
+  if(isO)top+=`<text class="xmark" style="font-size:${(fs*1.4).toFixed(1)}px" x="${((a[0]+c[0])/2).toFixed(1)}" y="${((a[1]+c[1])/2).toFixed(1)}">✕</text>`;});
  s+="</g>"+top;
  M.nodes.forEach((n,i)=>{const [x,y]=pos[n.bus],r=byBus[n.bus],fill=nodeFill(r);
-  const isb=bid==="bus:"+n.bus, rad=big?9:8, dl=`style="animation-delay:${300+Math.round(i*900/nn)}ms"`;
-  const shape=n.g||n.s?`<rect class="node" ${dl} x="${(x-rad).toFixed(1)}" y="${(y-rad).toFixed(1)}" width="${2*rad}" height="${2*rad}" rx="2" fill="${fill}"/>`:`<circle class="node" ${dl} cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad}" fill="${fill}"/>`;
+  const isb=bid==="bus:"+n.bus, nsw=((n.bus===sel?3:1.5)/eff).toFixed(2);
+  const st=`style="animation-delay:${300+Math.round(i*900/nn)}ms;stroke-width:${nsw}"`;
+  const shape=n.g||n.s?`<rect class="node" ${st} x="${(x-rad).toFixed(1)}" y="${(y-rad).toFixed(1)}" width="${(2*rad).toFixed(1)}" height="${(2*rad).toFixed(1)}" rx="${(rad/4).toFixed(1)}" fill="${fill}"/>`:`<circle class="node" ${st} cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad.toFixed(1)}" fill="${fill}"/>`;
   const tip=r?`Bus ${n.bus}: ${f0(r.mw)} MW`+(r.b?` · ${KIND[r.b.kind]||r.b.kind}: ${r.b.el}`:""):`Bus ${n.bus}: not screened`;
-  s+=`<g class="bus${n.bus===sel?" sel":""}${isb?" vb":""}${haloOn(r,low)?" hl":""}" data-bus="${esc(n.bus)}" tabindex="0" role="button" aria-label="${esc(tip)}"><title>${esc(tip)}</title><circle class="hit" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad+7}"/><circle class="halo" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad}"/>${isb?`<circle class="ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad+6}"/>`:""}${shape}<text x="${(x+rad+3).toFixed(1)}" y="${(y-rad+2).toFixed(1)}">${esc(n.bus)}</text>${big&&r?`<text class="mw" x="${(x+rad+3).toFixed(1)}" y="${(y+rad+5).toFixed(1)}">${f0(r.mw)}</text>`:""}${outGenBus===n.bus?`<text class="xmark" x="${x.toFixed(1)}" y="${(y+rad+12).toFixed(1)}">✕</text>`:""}</g>`;});
+  const lsw=(3/eff).toFixed(2);
+  s+=`<g class="bus${n.bus===sel?" sel":""}${isb?" vb":""}${haloOn(r,low)?" hl":""}" data-bus="${esc(n.bus)}" tabindex="0" role="button" aria-label="${esc(tip)}"><title>${esc(tip)}</title><circle class="hit" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${hit.toFixed(1)}"/><circle class="halo" style="stroke-width:${(2.5/eff).toFixed(2)}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad.toFixed(1)}"/>${isb?`<circle class="ring" style="stroke-width:${(3/eff).toFixed(2)}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(rad*1.7).toFixed(1)}"/>`:""}${shape}${showLbl?`<text style="font-size:${fs.toFixed(1)}px;stroke-width:${lsw}px" x="${(x+rad+2/eff).toFixed(1)}" y="${(y-rad*0.4).toFixed(1)}">${esc(n.bus)}</text>`:""}${showMW&&r?`<text class="mw" style="font-size:${fsm.toFixed(1)}px;stroke-width:${lsw}px" x="${(x+rad+2/eff).toFixed(1)}" y="${(y+rad+fsm*0.55).toFixed(1)}">${f0(r.mw)}</text>`:""}${outGenBus===n.bus?`<text class="xmark" style="font-size:${(fs*1.4).toFixed(1)}px" x="${x.toFixed(1)}" y="${(y+rad+fs).toFixed(1)}">✕</text>`:""}</g>`;});
  s+="</svg>";
  return s;
 }
+function mapBlock(big,key){
+ return `<div class="mapwrap" data-k="${key}">${mapSVG(big,key)}<div class="zbtns"><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" class="fit" data-z="fit" aria-label="Fit the whole network">Fit</button></div>${ZM[key]&&ZM[key].s>1.001?"":`<span class="zhint">${matchMedia("(pointer:coarse)").matches?"Pinch or + to zoom":"Ctrl + scroll or + to zoom"}</span>`}</div>`;
+}
+function redrawMap(key){
+ const wrap=document.querySelector('.mapwrap[data-k="'+key+'"]');if(!wrap)return;
+ const big=key==="map";wrap.outerHTML=mapBlock(big,key);
+ const nw=document.querySelector('.mapwrap[data-k="'+key+'"]');wireMap(nw);
+}
+function zoomTo(key,s,cx,cy){const z=zstate(key);z.s=Math.min(Math.max(s,1),8);if(cx!=null){z.cx=cx;z.cy=cy;}redrawMap(key);}
 function legendHTML(){
  const tail=`<span><i class="sq" style="background:var(--nl)"></i>square: generator bus</span><span><i class="ln"></i>binding element (moving dashes show flow)</span><span><i class="ld"></i>✕ outage causing it</span><span>dashed line: transformer</span>`;
  if(mode==="proj")return `${["fit","tight","no"].map(k=>`<span><i style="background:${PC[k]}"></i>${esc(PN[k])}</span>`).join("")}<span><i style="background:transparent;border:2px solid var(--vw)"></i>pulsing ring: does not fit</span>`+tail;
@@ -461,6 +522,7 @@ function counter(){const n=S.rows.filter(r=>r.mw!=null&&r.mw>=proj).length;retur
 function mctl(){
  const mx=Math.max(100,Math.ceil(S.settings.pmax/100)*100);
  return `<div class="mctl"><div class="seg" role="group" aria-label="Map mode"><button type="button" data-m="cap" aria-pressed="${mode==="cap"}">Capability</button><button type="button" data-m="proj" aria-pressed="${mode==="proj"}">My project</button></div>
+ <input class="bfind" type="search" placeholder="Find bus" aria-label="Find a bus by number" list="buslist" enterkeyhint="go">
  <span class="slw"${mode==="proj"?"":" hidden"}><label>Project size <input type="range" class="psl" min="10" max="${mx}" step="10" value="${proj}" aria-label="Project size in MW"></label> <b class="pv">${f0(proj)} MW</b> <span class="pc">${esc(counter())}</span></span></div>`;
 }
 /* Slider and mode changes recolor in place (smooth fill transition, no re-draw). */
@@ -475,10 +537,49 @@ function recolor(){
  document.querySelectorAll(".seg button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.m===mode)));
  document.querySelectorAll(".slw").forEach(e=>e.hidden=mode!=="proj");
 }
+let dragMoved=false;
 function wireMap(root){
- root.querySelectorAll("g.bus").forEach(g=>{const go=()=>select(g.dataset.bus);g.onclick=go;g.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();go();}};});
+ const key=root.dataset.k, svg=root.querySelector("svg.netmap");
+ root.querySelectorAll("g.bus").forEach(g=>{const go=()=>{if(dragMoved){dragMoved=false;return;}select(g.dataset.bus);};g.onclick=go;g.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();select(g.dataset.bus);}};});
+ root.querySelectorAll(".zbtns button").forEach(bt=>bt.onclick=()=>{const z=zstate(key);
+  if(bt.dataset.z==="in")zoomTo(key,z.s*1.6);else if(bt.dataset.z==="out")zoomTo(key,z.s/1.6);else zoomTo(key,1,MW_/2,MH_()/2);});
+ if(!svg)return;
+ const pts=new Map();let start=null;
+ const toUnits=(dxPx)=>dxPx*(MW_/zstate(key).s)/svg.getBoundingClientRect().width;
+ svg.addEventListener("pointerdown",e=>{pts.set(e.pointerId,{x:e.clientX,y:e.clientY});const z=zstate(key);
+  start={z:{...z},pts:new Map([...pts].map(([k,v])=>[k,{...v}])),moved:false};});
+ svg.addEventListener("pointermove",e=>{if(!pts.has(e.pointerId)||!start)return;pts.set(e.pointerId,{x:e.clientX,y:e.clientY});const z=zstate(key);
+  if(pts.size===1&&start.z.s>1.001){const p0=start.pts.get(e.pointerId);if(!p0)return;const dx=e.clientX-p0.x,dy=e.clientY-p0.y;
+   if(!start.moved&&Math.abs(dx)+Math.abs(dy)>5){start.moved=true;svg.classList.add("dragging");try{svg.setPointerCapture(e.pointerId);}catch(_){}}
+   if(!start.moved)return;
+   z.cx=start.z.cx-toUnits(dx);z.cy=start.z.cy-toUnits(dy);const v=vbox(z);svg.setAttribute("viewBox",v.map(n=>n.toFixed(1)).join(" "));}
+  else if(pts.size===2&&start.pts.size===2){const [a,b]=[...pts.values()],[a0,b0]=[...start.pts.values()];
+   const d=Math.hypot(a.x-b.x,a.y-b.y),d0=Math.hypot(a0.x-b0.x,a0.y-b0.y)||1;start.moved=true;
+   const ns=Math.min(Math.max(start.z.s*d/d0,1),8);if(Math.abs(ns-z.s)>0.08){const r=svg.getBoundingClientRect(),mx=((a.x+b.x)/2-r.left)/r.width,my=((a.y+b.y)/2-r.top)/r.height;
+    const [vx,vy,vw,vh]=vbox(z);zoomTo(key,ns,vx+mx*vw,vy+my*vh);}}});
+ const end=e=>{if(!pts.has(e.pointerId))return;pts.delete(e.pointerId);if(start&&start.moved){dragMoved=true;setTimeout(()=>{dragMoved=false;},350);}
+  svg.classList.remove("dragging");if(!pts.size)start=null;};
+ svg.addEventListener("pointerup",end);svg.addEventListener("pointercancel",end);
+ svg.addEventListener("wheel",e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();const z=zstate(key),r=svg.getBoundingClientRect(),[vx,vy,vw,vh]=vbox(z);
+  zoomTo(key,z.s*(e.deltaY<0?1.25:0.8),vx+(e.clientX-r.left)/r.width*vw,vy+(e.clientY-r.top)/r.height*vh);},{passive:false});
+}
+function findBus(label){
+ const lbl=String(label).trim();if(!lbl)return false;
+ if(!S.rows.some(r=>r.bus===lbl)&&!D.map.nodes.some(n=>n.bus===lbl))return false;
+ const p=busPos()[lbl];
+ ["overview","map"].forEach(k=>{const z=zstate(k);if(p){z.s=Math.max(z.s,2.5);z.cx=p[0];z.cy=p[1];}});
+ select(lbl);return true;
+}
+function selbar(){
+ if(sel==null)return "";const r=S.rows.find(x=>x.bus===sel);
+ if(!r)return `<div class="selbar" aria-live="polite"><b>Bus ${esc(sel)}</b> · not screened in this run <a href="#" class="todet">Details ↓</a></div>`;
+ const b=r.b,t=typ(r);
+ return `<div class="selbar" aria-live="polite"><b>Bus ${esc(r.bus)}: ${f0(r.mw)} MW</b> · ${esc(TYPN[t])}${b?`: ${esc(b.el.replace(/ \(pre-existing, worsened\)/," *"))}${b.oid?` after ${esc(b.cond.replace(/^Outage of /,"outage of "))}`:" (base case)"}`:""}${r.nx!=null?` · If upgraded <b>${f0(r.nx)} MW</b>`:""} <a href="#" class="todet">Details ↓</a></div>`;
 }
 function wireCtl(){
+ document.querySelectorAll(".bfind").forEach(inp=>{const go=()=>{if(window._finding)return;window._finding=true;setTimeout(()=>window._finding=false,0);if(!findBus(inp.value)){inp.setCustomValidity("Bus not found");inp.reportValidity();setTimeout(()=>inp.setCustomValidity(""),1500);}};
+  inp.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();go();}};inp.onchange=go;});
+ document.querySelectorAll(".todet").forEach(a=>a.onclick=e=>{e.preventDefault();const v=a.closest(".view"),d=v&&v.querySelector(".det");if(d)d.scrollIntoView({behavior:"smooth",block:"start"});});
  document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{mode=b.dataset.m;recolor();});
  document.querySelectorAll(".psl").forEach(sl=>sl.oninput=e=>{proj=+e.target.value;recolor();});
 }
@@ -504,17 +605,17 @@ function details(){
 /* ---------- views ---------- */
 function vOverview(){
  const lows=[...S.rows].filter(r=>r.mw!=null).sort((a,b)=>a.mw-b.mw).slice(0,8);
- return `<div class="ov"><div class="panel"><h2 id="h-overview">Network map</h2><p class="note">Each bus is colored by the MW a new plant there could inject before a thermal or voltage limit is reached (base case or any single outage). Select a bus for details.</p>${mctl()}<div class="mapwrap">${mapSVG(false)}</div><div class="legend map">${legendHTML()}</div></div>
+ return `<div class="ov"><div class="panel"><h2 id="h-overview">Network map</h2><p class="note">Each bus is colored by the MW a new plant there could inject before a thermal or voltage limit is reached (base case or any single outage). Select a bus for details.</p>${mctl()}${mapBlock(false,"overview")}${selbar()}<div class="legend map">${legendHTML()}</div></div>
  <div><div class="panel det" id="det-o">${details()}</div><div class="panel"><h2>Lowest capability</h2>${miniTable(lows)}</div></div></div>`;
 }
 function miniTable(rows){
  return `<div class="tw"><table><thead><tr><th>Bus</th><th class="n">MW</th><th>Binding</th></tr></thead><tbody>${rows.map(r=>`<tr class="click${r.bus===sel?" sel":""}" data-bus="${esc(r.bus)}" tabindex="0"><td>${esc(r.bus)}</td><td class="n">${f0(r.mw)}</td><td>${r.b?esc(r.b.el.replace(/ \(pre-existing, worsened\)/," *")):"–"}</td></tr>`).join("")}</tbody></table></div>${rows.some(r=>r.b&&r.b.el.includes("pre-existing"))?`<p class="note">* pre-existing violation, worsened beyond tolerance</p>`:""}`;
 }
-function vMap(){return `<div class="ov"><div class="panel"><h2 id="h-map">Network map</h2><p class="note">${esc(D.map.note)} Labels under each bus give the capability in MW.</p>${mctl()}<div class="mapwrap">${mapSVG(true)}</div><div class="legend map">${legendHTML()}</div></div><div class="panel det">${details()}</div></div>`;}
+function vMap(){return `<div class="ov"><div class="panel"><h2 id="h-map">Network map</h2><p class="note">${esc(D.map.note)} Labels under each bus give the capability in MW (zoom in on small screens).</p>${mctl()}${mapBlock(true,"map")}${selbar()}<div class="legend map">${legendHTML()}</div></div><div class="panel det">${details()}</div></div>`;}
 function vRank(){
  const r=[...S.rows].sort((a,b)=>(b.mw??-1)-(a.mw??-1)), mx=Math.max(1,...r.map(x=>Math.max(x.mw||0,x.nx||0)));
  return `<div class="panel"><h2 id="h-rank">Capability by bus</h2><p class="note">Sorted from highest to lowest. Bar color shows what limits each bus. Select a bar for details.</p>
- <div class="legend" style="margin:0 0 10px"><span><i class="sq" style="background:var(--th)"></i>thermal limit</span><span><i class="sq" style="background:var(--vo)"></i>voltage limit</span><span><i class="sq" style="background:var(--nl)"></i>no network limit found</span><span><i class="sq" style="background:repeating-linear-gradient(45deg,var(--th) 0 3px,transparent 3px 6px)"></i>hatched: capability if the binding branch is upgraded (→ MW)</span></div>
+ <div class="legend" style="margin:0 0 10px"><span><i class="sq" style="background:var(--th)"></i>thermal limit</span><span><i class="sq" style="background:var(--vo)"></i>voltage limit</span><span><i class="sq" style="background:var(--nl)"></i>no network limit found</span>${S.rows.some(x=>typ(x)==="nc")?`<span><i class="sq" style="background:var(--vw)"></i>load flow did not converge (voltage collapse likely)</span>`:""}<span><i class="sq" style="background:repeating-linear-gradient(45deg,var(--th) 0 3px,transparent 3px 6px)"></i>hatched: capability if the binding branch is upgraded (→ MW)</span></div>
  <div class="bars">${r.map(x=>{const t=typ(x);return `<span class="nm">Bus ${esc(x.bus)}</span><div class="tr" data-bus="${esc(x.bus)}" title="${esc(TYPN[t])}${x.nx!=null?" · if upgraded: "+f0(x.nx)+" MW":""}">${x.nx!=null?`<div class="gh" style="width:${(Math.min(x.nx,mx)/mx*100).toFixed(1)}%"></div>`:""}<div class="br ${t}" style="width:${((x.mw||0)/mx*100).toFixed(1)}%"></div></div><span class="n">${f0(x.mw)} MW${x.nx!=null?` <span class="nxv">→ ${f0(x.nx)}</span>`:""}</span>`}).join("")}</div></div>`;
 }
 function vTable(){
@@ -546,7 +647,7 @@ function vMethod(){
  const c=S.criteria, st=S.settings;
  return `<div class="panel"><h2 id="h-method">Method</h2><p class="disc">${esc(D.disclaimer)}</p>
  <ol class="plain"><li>A new plant is added at the bus.</li><li>${st.redispatch==="proportional"?"Existing synchronous generators are reduced in proportion to their output (never below their minimum) to balance it.":"The slack source absorbs the added output."}</li>
- <li>AC load flow is run for the base case and every single line, transformer${S.settings.genout?" and generator":""} outage.${S.settings.genout?" A lost generator's output is picked up by the other units in proportion to their ${esc(D.pickup)}, up to their maximum; the slack source covers any rest. The slack generator is never redispatched or tripped.":""}</li><li>A bisection search finds the largest output with no new or worsened violation, then lower outputs are spot-checked.</li>${S.settings.next?"<li>If a line or transformer limits the bus, the search is repeated with that element treated as upgraded, to show the value of the upgrade.</li>":""}</ol></div>
+ <li>AC load flow${st.qlim?", with every generator's reactive power limits enforced,":""} is run for the base case and every single line, transformer${S.settings.genout?" and generator":""} outage. A three-winding transformer trips as one element.${S.settings.genout?" A lost generator's output is picked up by the other units in proportion to their ${esc(D.pickup)}, up to their maximum; the slack source covers any rest. The slack generator is never redispatched or tripped.":""}</li><li>A bisection search finds the largest output with no new or worsened violation, then lower outputs are spot-checked.</li>${S.settings.next?"<li>If a line or transformer limits the bus, the search is repeated with that element treated as upgraded, to show the value of the upgrade.</li>":""}</ol></div>
  <div class="panel"><h2>Criteria and settings</h2><dl class="kv">
  <dt>Criteria profile</dt><dd>${esc(c.profile)}</dd>
  <dt>Voltage, base case</dt><dd>${(+c.vn[0]).toFixed(2)}–${(+c.vn[1]).toFixed(2)} pu</dd><dt>Voltage, after an outage</dt><dd>${(+c.vc[0]).toFixed(2)}–${(+c.vc[1]).toFixed(2)} pu</dd>
@@ -577,12 +678,24 @@ function render(){
 function select(bus){sel=bus;const cur=(document.querySelector(".view.on")||{}).id;render();if(cur)show(cur.slice(2));}
 function csv(){
  const h=["bus","capability_mw","limit_type","binding_type","binding_element","binding_condition","binding_value","binding_limit","flow_from_bus","next_limit_mw","next_binding_element","next_binding_condition","next_note","plant_q_mvar","status","warnings"];
- const cell=v=>{v=v==null?"":String(v);if(/^[=+\-@]/.test(v))v="'"+v;return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
+ const cell=x=>{let v=x==null?"":String(x);
+  /* A text cell starting with = + - @ could run as a spreadsheet formula; numbers stay numbers. */
+  if(typeof x!=="number"&&/^[=+\-@]/.test(v)&&!/^[-+]?\d+(\.\d+)?$/.test(v))v="'"+v;
+  return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
  const rows=S.rows.map(r=>{const b=r.b||{};return [r.bus,r.mw,TYPN[typ(r)],b.kind,b.el,b.cond,b.val,b.lim,b.ff,r.nx,r.nb?r.nb.el:"",r.nb?r.nb.cond:"",r.nn,r.q,r.status,r.warn.join(" | ")].map(cell).join(",");});
  const blob=new Blob([h.join(",")+"\n"+rows.join("\n")+"\n"],{type:"text/csv"});
  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="hostcap_results.csv";document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},0);
 }
 shell();
+(function(){const dl=document.createElement("datalist");dl.id="buslist";dl.innerHTML=D.map.nodes.map(n=>`<option value="${esc(n.bus)}">`).join("");document.body.appendChild(dl);})();
+function setTheme(t,save){
+ if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);else document.documentElement.removeAttribute("data-theme");
+ document.querySelectorAll(".theme button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.theme===t)));
+ if(save){try{if(t==="auto")localStorage.removeItem("hcs-theme");else localStorage.setItem("hcs-theme",t);}catch(e){}}
+}
+(function(){let t="auto";try{t=localStorage.getItem("hcs-theme")||"auto";}catch(e){}setTheme(t,false);
+ document.querySelectorAll(".theme button").forEach(b=>b.onclick=()=>setTheme(b.dataset.theme,true));})();
+let rsz=0,lastW=window.innerWidth;window.addEventListener("resize",()=>{if(Math.abs(window.innerWidth-lastW)<2)return;lastW=window.innerWidth;clearTimeout(rsz);rsz=setTimeout(()=>{redrawMap("overview");redrawMap("map");},150);});
 $("csv").onclick=csv;$("prt").onclick=()=>window.print();
 $("setsel").onchange=e=>{S=D.sets[+e.target.value];const cur=(document.querySelector(".view.on")||{}).id;shell();render();show(cur?cur.slice(2):"overview");};
 const lo=[...S.rows].filter(r=>r.mw!=null).sort((a,b)=>a.mw-b.mw)[0];sel=lo?lo.bus:null;

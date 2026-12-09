@@ -13,6 +13,10 @@ authors = [{ name = "Shaibu Ibrahim, P.E." }]
 keywords = ["power systems", "hosting capacity", "interconnection", "load flow", "N-1", "pandapower"]
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Operating System :: OS Independent",
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering",
@@ -28,6 +32,7 @@ test = ["pytest"]
 Homepage = "https://github.com/ishaibu/hostcap-screen"
 Demo = "https://ishaibu.github.io/hostcap-screen/demo/"
 Changelog = "https://github.com/ishaibu/hostcap-screen/blob/main/CHANGELOG.md"
+DOI = "https://doi.org/10.5281/zenodo.24880850"
 
 [project.scripts]
 hostcap-screen = "hostcap_screen.cli:main"
@@ -40,3 +45,9 @@ hostcap_screen = ["data/*.yaml"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # pandapower's bundled case files predate its tap tables; not from this tool
+    "ignore:tap_dependency_table is missing:DeprecationWarning",
+]

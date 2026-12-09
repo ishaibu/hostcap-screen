@@ -32,8 +32,11 @@ physical side, so the model is exact for any tap position.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
+import os
+import sys
 import math
 import re
 import warnings
@@ -257,10 +260,60 @@ class ImportReport:
     source_data: dict[str, int] = field(default_factory=dict)  # where X''d came from
 
 
-def _pypowsybl():
+@contextlib.contextmanager
+def _quiet_native():
+    """Silence start-up notices printed below Python (PowSyBl's Java engine
+    writes to the process's standard error). Python exceptions still propagate."""
     try:
-        import pypowsybl.network as pn  # noqa: F401
-        import pypowsybl.loadflow as lf  # noqa: F401
+        fd = sys.stderr.fileno()
+    except (AttributeError, OSError, ValueError):  # no real stderr (some IDEs)
+        yield
+        return
+    sys.stderr.flush()
+    saved = os.dup(fd)
+    try:
+        with open(os.devnull, "w") as null:
+            os.dup2(null.fileno(), fd)
+            yield
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, fd)
+        os.close(saved)
+
+
+def generators_table(ps) -> pd.DataFrame:
+    """PowSyBl generator table with stable column names across pypowsybl versions.
+
+    Adds 'hc_voltage_control' (bool) and 'hc_target_q' (Mvar). Newer pypowsybl
+    deprecates voltage_regulator_on / target_q in favor of regulating +
+    regulation_mode / local_target_q; both forms are read here, quietly.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        warnings.simplefilter("ignore", FutureWarning)
+        g = ps.get_generators(all_attributes=True)
+    if "regulating" in g.columns and "regulation_mode" in g.columns:
+        g["hc_voltage_control"] = g["regulating"].astype(bool) & (g["regulation_mode"].astype(str) == "VOLTAGE")
+    else:
+        g["hc_voltage_control"] = g["voltage_regulator_on"].astype(bool)
+    g["hc_target_q"] = g["local_target_q"] if "local_target_q" in g.columns else g["target_q"]
+    return g
+
+
+def loading_limits(ps) -> pd.DataFrame:
+    """Branch current limits (get_loading_limits; get_operational_limits on older pypowsybl)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        getter = getattr(ps, "get_loading_limits", None) or ps.get_operational_limits
+        return getter().reset_index()
+
+
+def _pypowsybl():
+    logging.getLogger("powsybl").setLevel(logging.ERROR)   # before import: hides the 'opf' notice
+    try:
+        with _quiet_native():
+            import pypowsybl.network as pn  # noqa: F401
+            import pypowsybl.loadflow as lf  # noqa: F401
     except ImportError:  # pragma: no cover - depends on the user's install
         raise InputError("Reading PSS/E .raw files needs the 'pypowsybl' package: "
                          "pip install \"hostcap-screen[psse]\"") from None
@@ -288,7 +341,8 @@ def load_raw(path: str | Path, dyr: str | Path | None = None, default_xdss: floa
         warnings.simplefilter("ignore")
         logging.getLogger("powsybl").setLevel(logging.ERROR)
         try:
-            ps = pn.load(str(path))
+            with _quiet_native():
+                ps = pn.load(str(path))
         except Exception as err:  # PowSyBl raises its own exception types
             raise InputError(f"PowSyBl could not read {path.name}: {err}") from None
 
@@ -409,7 +463,7 @@ def load_raw(path: str | Path, dyr: str | Path | None = None, default_xdss: floa
         slack_buses = set(ps.get_extensions("slackTerminal")["bus_id"].astype(str))
     except Exception:  # extension missing in some cases
         pass
-    gens = ps.get_generators(all_attributes=True)
+    gens = generators_table(ps)
     slack_candidates: list[int] = []
     src_count = {"dyr X''d": 0, "raw ZX": 0, "assumed": 0, "not a source (IBR)": 0}
     for gid_full, g in gens.iterrows():
@@ -424,7 +478,7 @@ def load_raw(path: str | Path, dyr: str | Path | None = None, default_xdss: floa
         sn = mbase if math.isfinite(mbase) else max(abs(float(g["max_p"])), abs(float(g["target_p"])), 1.0) / 0.85
         vn = net.bus.at[bb_id, "vn_kv"]
         common = dict(p_mw=float(g["target_p"]), name=f"gen {gid_full.strip()}", sn_mva=sn)
-        if bool(g["voltage_regulator_on"]):
+        if bool(g["hc_voltage_control"]):
             vm = float(g["local_target_v"]) / vn
             idx = pp.create_gen(net, bb_id, vm_pu=vm, min_q_mvar=float(g["min_q"]), max_q_mvar=float(g["max_q"]),
                                 slack=False, **common)
@@ -432,7 +486,7 @@ def load_raw(path: str | Path, dyr: str | Path | None = None, default_xdss: floa
                 slack_candidates.append(idx)
             table = "gen"
         else:
-            idx = pp.create_sgen(net, bb_id, q_mvar=float(g["target_q"]), **common)
+            idx = pp.create_sgen(net, bb_id, q_mvar=float(g["hc_target_q"]), **common)
             table = "sgen"
         net[table].loc[idx, "fault_source"] = bool(is_src)
         net[table].loc[idx, "xdss_pu"] = xdss if is_src else np.nan

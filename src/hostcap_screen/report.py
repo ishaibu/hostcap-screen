@@ -9,7 +9,7 @@ import math
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__
+from . import __doi__, __version__
 
 DISCLAIMER = (
     "Screening-level results only. HostCap-Screen does not replace a "
@@ -59,6 +59,7 @@ def metadata(screener) -> dict:
         "power_factor_limit": screener.pf_limit,
         "search_max_mw": screener.pmax,
         "generator_outages": screener.include_gen_outages,
+        "generator_q_limits_enforced": bool(getattr(screener, "enforce_q", False)),
         "next_limit_search": screener.next_limit,
         "tolerance_mw": screener.tol,
         "redispatch_headroom_mw": None if math.isinf(screener.headroom) else screener.headroom,
@@ -110,19 +111,23 @@ def write_html(results, screener, path) -> None:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HostCap-Screen report</title>
 <style>
-body{{font-family:"DM Sans",system-ui,sans-serif;color:#1d2b36;margin:24px;max-width:1200px}}
-h1,h2{{font-family:"Playfair Display",Georgia,serif}} h2{{color:#0a9396}}
-table{{border-collapse:collapse;width:100%;font-size:14px}} th,td{{border-bottom:1px solid #e3e3e3;padding:6px 8px;text-align:left}}
-th{{background:#0a9396;color:#fff}} td.n{{text-align:right;font-variant-numeric:tabular-nums}}
-.note{{background:#f4f8f8;border-left:4px solid #0a9396;padding:10px 14px;font-size:14px}}
+body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:#1d2939;margin:24px;max-width:1200px;line-height:1.45}}
+h1{{border-bottom:3px solid #0a9396;padding-bottom:6px}} h2{{color:#1d2939;font-size:18px;margin-top:26px}}
+footer{{margin-top:28px;padding-top:10px;border-top:1px solid #e4e7ec;font-size:12px;color:#667085}}
+.tw{{overflow-x:auto;-webkit-overflow-scrolling:touch}}
+table{{border-collapse:collapse;width:100%;font-size:14px;min-width:760px}}
+@media (max-width:600px){{body{{margin:12px}}h1{{font-size:22px}}}} th,td{{border-bottom:1px solid #e4e7ec;padding:6px 8px;text-align:left}}
+th{{background:#f8f9fb;color:#1d2939;border-bottom:2px solid #0a9396}} td.n{{text-align:right;font-variant-numeric:tabular-nums}}
+.note{{background:#f8f9fb;border-left:4px solid #0a9396;padding:10px 14px;font-size:14px}}
 </style></head><body>
 <h1>HostCap-Screen report</h1>
 <p class="note">{e(DISCLAIMER)}</p>
 <p><b>Case:</b> {e(str(md['case']))} &nbsp; <b>Version:</b> {e(md['version'])} &nbsp; <b>Run (UTC):</b> {e(md['run_utc'])}<br>
 <b>Redispatch:</b> {e(md['redispatch'])} &nbsp; <b>Reactive mode:</b> {e(md['reactive_mode'])} (power factor limit {md['power_factor_limit']})
+&nbsp; <b>Generator reactive limits:</b> {"enforced" if md['generator_q_limits_enforced'] else "not enforced"}
 &nbsp; <b>Search:</b> 0 to {md['search_max_mw']:g} MW, tolerance {md['tolerance_mw']:g} MW</p>
 <h2>Transmission injection capability</h2>
-<table><tr><th>Bus</th><th>Capability (MW)</th><th>Binding element</th><th>Condition</th><th>Value</th><th>Limit</th><th>If upgraded (MW)</th><th>Status</th><th>Notes</th></tr>{rows}</table>
+<div class="tw"><table><tr><th>Bus</th><th>Capability (MW)</th><th>Binding element</th><th>Condition</th><th>Value</th><th>Limit</th><th>If upgraded (MW)</th><th>Status</th><th>Notes</th></tr>{rows}</table></div>
 <h2>Criteria used</h2>
 <p>Profile: {e(crit.profile_name)}<br>
 Voltage, normal: {crit.v_min_normal}–{crit.v_max_normal} pu; after an outage: {crit.v_min_contingency}–{crit.v_max_contingency} pu<br>
@@ -131,5 +136,6 @@ Pre-existing violations: policy "{e(crit.preexisting_policy)}", tolerance {crit.
 <h2>Model import notes</h2><ul>{notes}</ul>
 <h2>Pre-existing violations at 0 MW</h2><ul>{pre}</ul>
 <h2>Outages not studied</h2><ul>{skipped}</ul>
+<footer>Screening only · HostCap-Screen v{e(__version__)} · Developed by Shaibu Ibrahim, P.E. · Cite: doi:{e(__doi__)} · GPL-3.0-or-later</footer>
 </body></html>"""
     Path(path).write_text(doc, encoding="utf-8")

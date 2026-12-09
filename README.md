@@ -1,8 +1,11 @@
 # HostCap-Screen
 
-[![Tests](https://github.com/ishaibu/hostcap-screen/actions/workflows/tests.yml/badge.svg)](https://github.com/ishaibu/hostcap-screen/actions/workflows/tests.yml)
-[![PyPI](https://img.shields.io/pypi/v/hostcap-screen)](https://pypi.org/project/hostcap-screen/)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24880850.svg)](https://doi.org/10.5281/zenodo.24880850)
+[![tests](https://github.com/ishaibu/hostcap-screen/actions/workflows/tests.yml/badge.svg)](https://github.com/ishaibu/hostcap-screen/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/hostcap-screen?cacheSeconds=3600)](https://pypi.org/project/hostcap-screen/)
+[![Python](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue)](https://pypi.org/project/hostcap-screen/)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](https://github.com/ishaibu/hostcap-screen/blob/main/LICENSE)
+[![Interactive demo](https://img.shields.io/badge/demo-open%20in%20browser-0a9396)](https://ishaibu.github.io/hostcap-screen/demo/)
+[![Software DOI](https://img.shields.io/badge/software%20DOI-10.5281%2Fzenodo.24880850-blue)](https://doi.org/10.5281/zenodo.24880850)
 
 **Screening of transmission injection capability for new generation.**
 
@@ -14,6 +17,18 @@ base case or after any single line or transformer outage (N-1).
 > **Screening-level tool.** Results do not replace the interconnection
 > studies performed by a transmission provider. They depend on the network
 > model, dispatch, and criteria you supply.
+
+<p align="center">
+  <a href="https://ishaibu.github.io/hostcap-screen/demo/"><img src="https://raw.githubusercontent.com/ishaibu/hostcap-screen/main/docs/images/network-map.gif" width="760"
+  alt="Network map of the IEEE 39-bus system: buses shaded by injection capability in MW, then a project-size slider from 50 to 600 MW turns buses green where the plant fits and red where it does not; selecting bus 17 highlights the overloaded line 17-18, marks the outage of line 15-16, and shows the upgrade value of 744 MW"></a>
+</p>
+<p align="center"><em>A full IEEE 39-bus screen (test data, generator reactive limits enforced): each bus is shaded by
+the MW a new plant could inject before a thermal or voltage limit is reached, in the base case or after any single
+outage. Drag the project size and see where a 200 MW plant fits (5 of 39 buses). Select bus 17: 583 MW, limited by
+line 17-18 after the outage of line 15-16, rising to 744 MW if that line is upgraded.
+<a href="https://ishaibu.github.io/hostcap-screen/demo/">Open the interactive demo</a> and try it yourself, on a computer or a phone.</em></p>
+
+---
 
 In distribution planning this quantity is usually called *hosting capacity*.
 At transmission level this tool reports it as **transmission injection
@@ -97,6 +112,14 @@ bus highlights its binding branch, with moving dashes showing the direction
 of power flow, and marks the outage that causes it. Motion is switched off
 for users who set "reduce motion" and when printing.
 
+On phones and tablets the map zooms with the **+ / − / Fit** buttons or a
+two-finger pinch, and pans with one finger once zoomed; on a computer,
+hold Ctrl (⌘ on a Mac) and scroll. **Find bus** jumps to any bus by its
+label, and a summary line under the map gives the selected bus's
+capability, binding limit and upgrade value without scrolling. The
+**Auto / Light / Dark** switch follows the device setting by default and
+remembers your choice.
+
 The dashboard is one self-contained HTML file, so it can be emailed or
 attached to a study file. A live example built from the IEEE 39-bus case is
 in `docs/demo/index.html`; it lets you switch between the strict and lenient
@@ -117,6 +140,8 @@ pre-existing policies. Rebuild it with `python tools/build_demo.py`.
 | `--workers` | 1 | Number of parallel processes |
 | `--no-gen-outages` | off | Skip generator outages |
 | `--no-next-limit` | off | Skip the upgrade (next limit) search; about 40% faster |
+| `--no-q-limits` | off | Do not enforce generator reactive (Q) limits; for comparison with studies that ignore them |
+| `--debug` | off | Show the full Python traceback instead of a one-line error message |
 
 ## Criteria
 
@@ -156,6 +181,12 @@ is held at the limit and the bus voltage floats. The ±0.95 range reflects
 FERC Order No. 827, which applies at the high side of the generator
 substation unless the transmission provider sets a different range.
 
+Reactive limits of existing generators (QMIN and QMAX) are enforced in
+every load flow: a generator that reaches a limit holds it and stops
+regulating voltage. Use `--no-q-limits` only to compare with a study that
+ignores them; results without limits are optimistic where reactive
+support is short.
+
 ## PSS/E cases
 
 `.raw` files are read with PowSyBl (`pypowsybl`) and converted to pandapower.
@@ -165,7 +196,8 @@ differences are printed and shown in the report. The slack generator is
 never redispatched or tripped; a lost generator's output is shared by the
 other units in proportion to their machine MVA rating (MBASE). The star
 buses of three-winding transformers are internal model points and are
-neither screened nor monitored.
+neither screened nor monitored. A three-winding transformer trips as one
+element (all three windings together), as it does in practice.
 
 ## Modeling assumptions and limitations (v0.1)
 
@@ -210,7 +242,9 @@ neither screened nor monitored.
   against the `.raw` files; the WSCC 9-bus three-winding transformer limit
   rebuilt by hand. Import power-flow match: within 2e-8 pu (IEEE 14-bus)
   and 7e-6 pu (WSCC 9-bus).
-* Unit tests: `pip install -e ".[test,psse]"` then `pytest -q`.
+* Unit tests: `pip install -e ".[test,psse]"` then `pytest -q`. The
+  independent rechecks run their own load flows with generator reactive
+  limits enforced, the same as the tool.
 
 ## How to cite
 
