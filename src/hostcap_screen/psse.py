@@ -179,6 +179,89 @@ def read_raw_machines(path: str | Path) -> tuple[int, float, list[RawMachine]]:
     return rev, sbase, machines
 
 
+def read_raw_ratings(path: str | Path) -> dict[str, tuple[float, float, float]]:
+    """Thermal ratings (MVA) of every branch and transformer winding.
+
+    PowSyBl keeps only RATEA (as the permanent current limit), so RATEB and
+    RATEC are read here straight from the branch and transformer records.
+    Keys match PowSyBl's element ids without the prefix and padding:
+      "L:<i>-<j>-<ckt>"            line
+      "T:<i>-<j>-<ckt>"            two-winding transformer
+      "T:<i>-<j>-<k>-<ckt>:<w>"    three-winding transformer, winding w (1 to 3)
+    Values are (RATEA, RATEB, RATEC); in versions 34 and later these are
+    RATE1, RATE2 and RATE3. Missing fields read as 0 (no rating).
+    """
+    lines = Path(path).read_text(errors="replace").splitlines()
+    lines = [ln for ln in lines if not ln.lstrip().startswith("@!")]
+    head = _tokens(lines[0]) if lines else []
+    rev = int(float(head[2])) if len(head) > 2 else 33
+    body = lines[3:]
+    i = 0
+    first = next((ln for ln in body if ln.strip()), "")
+    if rev >= 35 and (first.strip()[:1].isalpha() or "SYSTEM-WIDE" in first.upper() or _starts_system_wide(body)):
+        while i < len(body) and not _is_end(_tokens(body[i])):
+            i += 1
+        i += 1
+
+    def skip_section():
+        nonlocal i
+        while i < len(body) and not _is_end(_tokens(body[i])):
+            i += 1
+        i += 1
+
+    def rates(t, k):
+        out = []
+        for n in range(3):
+            try:
+                out.append(float(t[k + n]) if len(t) > k + n else 0.0)
+            except ValueError:
+                out.append(0.0)
+        return tuple(out)
+
+    def ckt(tok):
+        return _unquote(tok)
+
+    for _ in range(4):                      # bus, load, fixed shunt, generator
+        skip_section()
+    out: dict[str, tuple[float, float, float]] = {}
+    k_rate = 7 if rev >= 34 else 6          # version 34 adds NAME before RATE1
+    while i < len(body):                    # branch data
+        t = _tokens(body[i])
+        i += 1
+        if not t:
+            continue
+        if _is_end(t):
+            break
+        try:
+            a, b = abs(int(float(t[0]))), abs(int(float(t[1])))
+        except (ValueError, IndexError):
+            continue
+        out[f"L:{a}-{b}-{ckt(t[2])}"] = rates(t, k_rate)
+    if rev >= 34:                           # system switching device data
+        skip_section()
+    while i < len(body):                    # transformer data: 4 records (two-winding) or 5 (three-winding)
+        t = _tokens(body[i])
+        if not t:
+            i += 1
+            continue
+        if _is_end(t):
+            break
+        try:
+            a, b, k = abs(int(float(t[0]))), abs(int(float(t[1]))), abs(int(float(t[2])))
+        except (ValueError, IndexError):
+            break
+        c = ckt(t[3])
+        if k == 0:
+            out[f"T:{a}-{b}-{c}"] = rates(_tokens(body[i + 2]), 3) if i + 2 < len(body) else (0.0, 0.0, 0.0)
+            i += 4
+        else:
+            for w in range(1, 4):
+                rec = _tokens(body[i + 1 + w]) if i + 1 + w < len(body) else []
+                out[f"T:{a}-{b}-{k}-{c}:{w}"] = rates(rec, 3)
+            i += 5
+    return out
+
+
 def _starts_system_wide(body: list[str]) -> bool:
     for ln in body[:5]:
         if "END OF SYSTEM-WIDE DATA" in ln.upper():

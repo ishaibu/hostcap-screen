@@ -45,6 +45,7 @@ class Violation:
     element_id: str = "" # "bus:<label>", "line:<index>", "trafo:<index>"
     outage_id: str = ""  # "" for the base case, else "line:<index>", "trafo:<index>" or "gen:<index>"
     flow_from: str = ""  # thermal only: label of the bus the active power flows from
+    rating: str = ""     # thermal only: rating the loading is measured against ("RATEA", "RATEB", ...)
 
     def as_dict(self) -> dict:
         return self.__dict__.copy()
@@ -66,6 +67,24 @@ class BusResult:
     next_note: str = ""
 
 
+@dataclass
+class ClusterResult:
+    """Plants at several buses screened together (an interconnection cluster)."""
+    name: str
+    plants: dict                      # bus label -> requested MW
+    requested_mw: float
+    fits: bool = False                # do the requested sizes fit together?
+    violations_at_request: list = field(default_factory=list)
+    capability_mw: float = 0.0        # largest total keeping the requested size ratio
+    shares: dict = field(default_factory=dict)   # bus label -> MW at capability_mw
+    binding: Optional[Violation] = None
+    status: str = ""
+    solo: dict = field(default_factory=dict)     # bus label -> capability screened alone
+    shared: list = field(default_factory=list)   # branches the plants load in the same direction
+    warnings: list = field(default_factory=list)
+    runtime_s: float = 0.0
+
+
 class Screener:
     def __init__(
         self,
@@ -79,6 +98,7 @@ class Screener:
         include_gen_outages: bool = True,
         next_limit: bool = True,
         enforce_q_limits: bool = True,
+        use_linear: bool = True,
     ):
         if redispatch not in REDISPATCH_MODES:
             raise ValueError(f"redispatch must be one of {REDISPATCH_MODES}")
@@ -151,12 +171,18 @@ class Screener:
         self._order = list(self.contingencies)
         self._ignore = set()           # element keys treated as upgraded (next-limit search)
         self.preexisting = []          # pre-existing violations at 0 MW, for reporting
+        self.BASE = BASE
+        self._mon, self._flows0 = [], {}
         for state in [BASE] + self.contingencies:
             self._apply_outage(self.base, state, out=True)
             self._runpp(self.base)
             self.preexisting.extend(v for _, v in self._violation_map(self.base, state)[0])
+            self._capture_flows(self.base, state)
             self._apply_outage(self.base, state, out=False)
         self._runpp(self.base)
+        self.linear = {}               # bus label -> linear estimate and factors (see linear.py)
+        self.linear_note = ""
+        self.use_linear = bool(use_linear)
 
     # ------------------------------------------------------------------ helpers
     def _runpp(self, net) -> bool:
@@ -299,19 +325,16 @@ class Screener:
                 emap[key] = v - vmax
                 viols.append((key, Violation("voltage_high", f"Bus {lbl}", cond, float(v), vmax, (v - vmax) / vmax, f"bus:{lbl}", oid)))
 
-        lim = self.crit.thermal_limit_pct(contingency)
         for kind, tbl, res, a, b, pcol in (
             ("line", net.line, net.res_line, "from_bus", "to_bus", "p_from_mw"),
             ("trafo", net.trafo, net.res_trafo, "hv_bus", "lv_bus", "p_hv_mw"),
         ):
             mon = tbl["hc_monitor"].fillna(True).astype(bool) if "hc_monitor" in tbl else None
-            rate = tbl["hc_rating_mva"] if "hc_rating_mva" in tbl else None
             for i in tbl.index[tbl.in_service]:
                 if mon is not None and not mon.at[i]:
                     continue
-                load = res.at[i, "loading_percent"]
-                if rate is not None and np.isfinite(rate.at[i]) and rate.at[i] > 0:
-                    load = load * float(tbl.at[i, "sn_mva"]) / float(rate.at[i])   # percent of the PSS/E rating
+                scale, lim, rname = self._thermal_basis(tbl, i, contingency)
+                load = res.at[i, "loading_percent"] * scale
                 if np.isnan(load) or load <= lim + 1e-9:
                     continue
                 key = (kind, i)
@@ -319,8 +342,69 @@ class Screener:
                 name = ("Line " if kind == "line" else "Transformer ") + f"{self._lbl(tbl.at[i, a])}-{self._lbl(tbl.at[i, b])} (#{i})"
                 src = tbl.at[i, a] if res.at[i, pcol] >= 0 else tbl.at[i, b]
                 viols.append((key, Violation(f"thermal_{kind}", name, cond, float(load), lim, (load - lim) / lim,
-                                             f"{kind}:{i}", oid, self._lbl(src))))
+                                             f"{kind}:{i}", oid, self._lbl(src), rname)))
         return viols, emap
+
+    def _thermal_basis(self, tbl, i, contingency: bool):
+        """(scale, limit %, rating name) for one branch.
+
+        pandapower's loading_percent times `scale` is the loading in percent
+        of the rating that applies (RATEA in the base case; RATEB or RATEC
+        after an outage when the PSS/E case has it), and `limit %` is the
+        allowed loading in percent of that rating.
+        """
+        scale = 1.0
+        if "hc_rating_mva" in tbl:
+            r = tbl.at[i, "hc_rating_mva"]
+            if np.isfinite(r) and r > 0:
+                scale = float(tbl.at[i, "sn_mva"]) / float(r)            # percent of the PSS/E RATEA
+        psse = "hc_ratio_b" in tbl
+        lim = self.crit.thermal_limit_pct(contingency)
+        rname = "RATEA" if psse else "rating"
+        if contingency and psse:
+            rset = self.crit.contingency_rating
+            if self.crit.emergency_rating_pct_of_normal != 100.0:
+                rname = "RATEA x emergency %"
+            col = f"hc_ratio_{rset.lower()}"
+            if rset in ("B", "C") and col in tbl:
+                ratio = tbl.at[i, col]
+                if np.isfinite(ratio) and ratio > 0:
+                    scale /= float(ratio)                              # percent of RATEB (or RATEC)
+                    lim, rname = self.crit.thermal_contingency_pct, "RATE" + rset
+        return scale, lim, rname
+
+    def _capture_flows(self, net, state) -> None:
+        """Store the solved 0 MW branch flows of a state for the linear model."""
+        contingency = state != BASE
+        pos, P, Q, S, SL, TL = {}, [], [], [], [], []
+        for kind, tbl, res, fb, pcol, qcol, vcol in (
+            ("line", net.line, net.res_line, "from_bus", "p_from_mw", "q_from_mvar", "vm_from_pu"),
+            ("trafo", net.trafo, net.res_trafo, "hv_bus", "p_hv_mw", "q_hv_mvar", "vm_hv_pu"),
+        ):
+            mon = tbl["hc_monitor"].fillna(True).astype(bool) if "hc_monitor" in tbl else None
+            for i in tbl.index[tbl.in_service]:
+                if mon is not None and not mon.at[i]:
+                    continue
+                ld = res.at[i, "loading_percent"]
+                if not np.isfinite(ld):
+                    continue
+                if kind == "line":
+                    srate = (math.sqrt(3) * float(net.bus.at[tbl.at[i, fb], "vn_kv"]) * float(tbl.at[i, "max_i_ka"])
+                             * float(tbl.at[i, "df"]) * float(tbl.at[i, "parallel"]))
+                else:
+                    srate = float(tbl.at[i, "sn_mva"])
+                scale, lim, _ = self._thermal_basis(tbl, i, contingency)
+                vm = float(res.at[i, vcol]) or 1.0
+                pos[(kind, int(i))] = len(P)
+                P.append(float(res.at[i, pcol]) / vm)
+                Q.append(float(res.at[i, qcol]) / vm)
+                S.append(ld / 100.0 * srate)
+                SL.append(srate * lim / (100.0 * scale))
+                TL.append(srate * self.crit.preexisting_tol_pct / (100.0 * scale))
+                if state == BASE:
+                    self._mon.append((kind, int(i)))
+        self._flows0[state] = {"pos": pos, "p": np.array(P), "q": np.array(Q), "s": np.array(S),
+                               "slim": np.array(SL), "tol": np.array(TL)}
 
     def _new_violations(self, net, state) -> list:
         """Violations that are new, or pre-existing ones worsened beyond tolerance."""
@@ -438,6 +522,22 @@ class Screener:
             return res
 
         lo, hi = 0.0, hi_cap
+        # Start near the linear estimate when there is one: two AC checks at
+        # 90% and 110% of it usually bracket the answer, so fewer load flows
+        # are needed. The AC checks alone decide the result.
+        est = (self.linear.get(str(label)) or {}).get("est") if self.use_linear else None
+        if est is not None and self.tol < 0.9 * est < hi:
+            a = 0.9 * est
+            if self._check(work, pg, ps, a, full=False)[0]:
+                lo = a
+                b = min(1.1 * est, hi)
+                if b - lo > self.tol and b < hi:
+                    if self._check(work, pg, ps, b, full=False)[0]:
+                        lo = b
+                    else:
+                        hi = b
+            else:
+                hi = a
         while hi - lo > self.tol:
             mid = 0.5 * (lo + hi)
             if self._check(work, pg, ps, mid, full=False)[0]:
@@ -483,6 +583,207 @@ class Screener:
         res.runtime_s = time.time() - t0
         return res
 
+    def screen_linear(self, labels=None) -> list:
+        """Linear (DC) thermal estimates only: fast, no AC search.
+
+        For a first pass on large networks. Voltage limits are not checked
+        and the values are estimates; confirm the promising buses with the
+        full AC screen.
+        """
+        from . import linear
+        if labels is None:
+            labels = candidate_labels(self.base)
+        labels = [str(x) for x in labels]
+        for lbl in labels:
+            label_to_index(self.base, lbl)
+        self.linear.update(linear.build(self, labels)[0])
+        out = []
+        for lbl in labels:
+            L = self.linear[lbl]
+            r = BusResult(bus=lbl, capability_mw=math.floor(L["est"] / self.tol) * self.tol,
+                          status="Linear estimate (thermal only, not AC-checked)")
+            if L["bind"] is not None:
+                (kind, i), state = L["bind"]
+                tbl = self.base[kind]
+                a, b = ("from_bus", "to_bus") if kind == "line" else ("hv_bus", "lv_bus")
+                name = ("Line " if kind == "line" else "Transformer ") + f"{self._lbl(tbl.at[i, a])}-{self._lbl(tbl.at[i, b])} (#{i})"
+                _, lim, rname = self._thermal_basis(tbl, i, state != BASE)
+                r.binding = Violation(f"thermal_{kind}", name, self.state_name(state), math.nan, lim, 0.0,
+                                      f"{kind}:{i}", self._oid(state), "", rname)
+            else:
+                r.status = "Linear estimate: no thermal limit found up to the search maximum"
+            out.append(r)
+        return out
+
+    # ------------------------------------------------------------ clusters
+    def _prepare_cluster(self, bus_idxs):
+        work = copy.deepcopy(self.base)
+        plants = []
+        for b in bus_idxs:
+            use_gen = self.reactive == "voltage" and b not in self.vc_buses
+            g = pp.create_gen(work, b, p_mw=0.0, vm_pu=float(self.ref_vm.at[b]), name="HostCap plant",
+                              in_service=False) if use_gen else None
+            sg = pp.create_sgen(work, b, p_mw=0.0, q_mvar=0.0, name="HostCap plant (PQ)")
+            plants.append((g, sg))
+        return work, plants
+
+    def _solve_cluster(self, work, plants, p_each) -> bool:
+        """Solve with every cluster plant at its output. Each plant controls
+        its bus voltage within the power factor limit (or runs at unity when
+        its bus is already voltage-controlled), as a single plant does."""
+        for (g, sg), p in zip(plants, p_each):
+            qmax = self.q_per_mw * p
+            if g is not None:
+                work.gen.at[g, "in_service"] = True
+                work.gen.at[g, "p_mw"] = p
+                work.gen.at[g, "min_q_mvar"] = -qmax
+                work.gen.at[g, "max_q_mvar"] = qmax
+                work.sgen.at[sg, "in_service"] = False
+            else:
+                work.sgen.at[sg, "in_service"] = True
+                work.sgen.at[sg, "p_mw"] = p
+                work.sgen.at[sg, "q_mvar"] = 0.0
+        if not self._runpp(work):
+            return False
+        if self.enforce_q:
+            return True
+        # Without enforced limits, a plant beyond its reactive limit is held
+        # at the limit (as in the single-plant search) and solved again.
+        for _ in range(len(plants)):
+            moved = False
+            for (g, sg), p in zip(plants, p_each):
+                if g is None or not work.gen.at[g, "in_service"]:
+                    continue
+                qmax = self.q_per_mw * p
+                q = float(work.res_gen.at[g, "q_mvar"])
+                if abs(q) > qmax + 1e-6:
+                    work.gen.at[g, "in_service"] = False
+                    work.sgen.at[sg, "in_service"] = True
+                    work.sgen.at[sg, "p_mw"] = p
+                    work.sgen.at[sg, "q_mvar"] = math.copysign(qmax, q)
+                    moved = True
+            if not moved:
+                return True
+            if not self._runpp(work):
+                return False
+        return True
+
+    def _check_cluster(self, work, plants, p_each, full: bool):
+        total = float(sum(p_each))
+        self._dispatch(work, total)
+        found = []
+        for state in [BASE] + self._order:
+            self._apply_outage(work, state, out=True)
+            ok = self._solve_cluster(work, plants, p_each)
+            if ok:
+                new = self._new_violations(work, state)
+            else:
+                new = [Violation("non_convergence", "Load flow", self.state_name(state), math.nan, math.nan, math.inf,
+                                 "", self._oid(state))]
+            self._apply_outage(work, state, out=False)
+            if new:
+                found.extend(new)
+                if not full:
+                    break
+        return (not found), found
+
+    def screen_cluster(self, name: str, plants: dict) -> ClusterResult:
+        """Screen plants at several buses together.
+
+        1. Pass/fail: all plants at their requested MW at once, base case and
+           every outage, with the same criteria as a single plant.
+        2. Largest total: all plants grown together at the requested size
+           ratio until the first limit (search on the common scale factor).
+        """
+        t0 = time.time()
+        labels = [str(k) for k in plants]
+        req = np.array([float(plants[k]) for k in plants])
+        if len(labels) < 2:
+            raise ValueError(f"Cluster {name}: a cluster needs at least two plants")
+        if len(set(labels)) != len(labels):
+            raise ValueError(f"Cluster {name}: a bus appears twice")
+        if (req <= 0).any():
+            raise ValueError(f"Cluster {name}: every plant needs a size above 0 MW")
+        idxs = [label_to_index(self.base, lbl) for lbl in labels]
+        R = float(req.sum())
+        res = ClusterResult(name=name, plants={k: float(v) for k, v in zip(labels, req)}, requested_mw=R)
+        work, pl = self._prepare_cluster(idxs)
+        hi_cap = min(self.pmax, self.headroom)
+        if R > self.headroom + 1e-6:
+            res.warnings.append(f"Requested total {R:g} MW exceeds the redispatch headroom ({self.headroom:.0f} MW)")
+        else:
+            res.fits, res.violations_at_request = self._check_cluster(work, pl, req, full=True)
+            res.violations_at_request.sort(key=lambda v: v.severity, reverse=True)
+
+        # search on the scale factor f (total = f * R)
+        f_hi = hi_cap / R
+        tolf = self.tol / R
+        if self._check_cluster(work, pl, req * f_hi, full=False)[0]:
+            lo, hi = f_hi, None
+        else:
+            lo, hi = 0.0, f_hi
+            if res.fits and 1.0 < f_hi:
+                lo = 1.0
+            elif not res.fits and R <= self.headroom + 1e-6:
+                hi = min(hi, 1.0)
+            while hi - lo > tolf:
+                mid = 0.5 * (lo + hi)
+                if self._check_cluster(work, pl, req * mid, full=False)[0]:
+                    lo = mid
+                else:
+                    hi = mid
+            probes = [x * lo for x in (0.25, 0.5, 0.75) if x * lo * R > self.tol]
+            if any(not self._check_cluster(work, pl, req * p, full=False)[0] for p in probes):
+                res.warnings.append("Non-monotonic result: a violation appears at a lower total; review in a detailed study")
+        total = math.floor(lo * R / self.tol) * self.tol
+        res.capability_mw = total
+        res.shares = {k: float(v) for k, v in zip(labels, req * (total / R))}
+        if hi is None:
+            res.status = ("No limit found up to the redispatch headroom" if self.headroom < self.pmax
+                          else f"No limit found up to the search maximum ({self.pmax:g} MW)")
+        else:
+            viols = self._check_cluster(work, pl, req * hi, full=True)[1]
+            viols.sort(key=lambda v: v.severity, reverse=True)
+            res.binding = viols[0] if viols else None
+            res.status = "Network limit found" if total > 0 else "No capability: a limit is violated at the smallest step"
+
+        # branches the plants load in the same direction (linear factors)
+        try:
+            from .linear import LinearModel
+            lm = LinearModel(self, idxs)
+            state = BASE
+            if res.binding is not None and res.binding.outage_id:
+                state = next((c for c in self.contingencies if self._oid(c) == res.binding.outage_id), BASE)
+            if state != BASE and state[0] == "trafo3w":
+                rows_out = [lm.row[("trafo", int(i))] for i in self.t3w[state[1]] if ("trafo", int(i)) in lm.row]
+            else:
+                rows_out = lm.outage_rows(state) if state != BASE else []
+            D = lm.post_outage(rows_out)
+            if D is not None:
+                cand = []
+                for key in self._mon:
+                    r = lm.row.get(key)
+                    if r is None:
+                        continue
+                    f = D[r, :]
+                    if (np.abs(f) >= 0.05).all() and (np.sign(f) == np.sign(f[0])).all():
+                        cand.append((float(np.abs(f).sum()), key, f))
+                cand.sort(key=lambda x: -x[0])
+                bkey = res.binding.element_id if res.binding is not None else ""
+                for _, (kind, i), f in cand[:6]:
+                    res.shared.append({"el": self._elname(kind, i), "id": f"{kind}:{i}", "binding": f"{kind}:{i}" == bkey,
+                                       "cond": self.state_name(state),
+                                       "factors": {lbl: float(x) for lbl, x in zip(labels, f)}})
+        except Exception as err:  # the factors are context only; never fail the screen on them
+            res.warnings.append(f"Shared-branch factors not available ({err})")
+        res.runtime_s = time.time() - t0
+        return res
+
+    def _elname(self, kind, i) -> str:
+        tbl = self.base[kind]
+        a, b = ("from_bus", "to_bus") if kind == "line" else ("hv_bus", "lv_bus")
+        return ("Line " if kind == "line" else "Transformer ") + f"{self._lbl(tbl.at[i, a])}-{self._lbl(tbl.at[i, b])} (#{i})"
+
     def _next_limit(self, work, pg, ps, res, hi_cap) -> None:
         """Capability if the binding branch were upgraded (its limit ignored).
 
@@ -525,6 +826,19 @@ class Screener:
         labels = [str(x) for x in labels]
         for lbl in labels:              # fail early on a bad label
             label_to_index(self.base, lbl)
+        if self.use_linear:
+            # Optional: the linear model only speeds up the search and adds the
+            # sensitivities. If it cannot be built for this network, the AC
+            # screen runs without it.
+            from . import linear
+            try:
+                self.linear.update(linear.build(self, labels)[0])
+            except Exception as err:
+                self.linear = {}
+                self.linear_note = f"Linear factors not available for this network ({type(err).__name__}: {err})"
+                print(f"  note: {self.linear_note}; screening without them", flush=True)
+                notes = list(self.base["hostcap_notes"]) if "hostcap_notes" in self.base else []
+                self.base["hostcap_notes"] = notes + [self.linear_note + "; the AC screen ran without them."]
         if workers <= 1:
             out = []
             for n, lbl in enumerate(labels, 1):

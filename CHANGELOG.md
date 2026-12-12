@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.2.0 (2026-12-12)
+
+### Added
+
+- **Cluster screening:** plants at several buses screened together, as in an
+  interconnection cluster study (`--cluster 17:400,18:400`, or named
+  clusters in a YAML file with `--clusters`). Reports whether the requested
+  sizes fit together (and the first limit if not), the largest total at the
+  same size ratio with each plant's share and the binding element, each
+  plant's capability alone, and the branches the plants share. New
+  `hostcap_clusters.csv` output.
+- **Sensitivities (distribution factors):** MW on each branch per 100 MW
+  injected at a bus, balanced by the same redispatch, in the base case and
+  after the worst outage for each branch. New `hostcap_factors.csv` output
+  and dashboard view, and the top three branches in each bus's details.
+- **Linear (DC) estimate** of each bus's thermal capability. The AC search
+  starts near it (same results, fewer load flows), and `--linear-only` gives
+  a fast first pass for large networks.
+- **Emergency ratings from PSS/E:** RATEB is used after an outage by default
+  (`--contingency-rating A|B|C`, or `contingency_rating` in the criteria).
+  RATEB and RATEC are read straight from the .raw branch and transformer
+  records (versions 32 to 35). Every violation records the rating used.
+- `--min-kv`: screen only buses at or above a nominal voltage.
+- `hostcap-screen example`: writes example criteria and cluster files.
+- Colab notebook (`examples/hostcap_screen_colab.ipynb`) to try the tool
+  without installing it.
+- Dashboard on phones and tablets: tool name and tagline in the header,
+  three fixed tabs (Overview, Map, Rankings) and a More menu with every
+  view, the issue counts, Print / PDF and Download CSV, in place of a
+  sideways-scrolling tab row. Results set, theme and settings fold into one
+  summary line with Edit. Summary cards show on Overview only; tables in
+  the new views become cards. Sidebar shows the tagline "Hosting capacity
+  dashboard". Views can be opened by link (#sens, #clus, ...).
+
+### Fixed
+
+- Large cases: the dashboard and report list the 500 most severe
+  pre-existing violations with the total count, instead of all of them (a
+  stressed 1,354-bus case went from a 21.7 MB to a 2.7 MB dashboard). The
+  JSON output keeps every violation.
+- pandapower's "install numba" notice no longer appears during screening.
+- The criteria name in the dashboard header shows in full (it was cut at
+  34 characters, hiding "not an ISO/utility criterion").
+
+### Results change in this version
+
+- PSS/E cases with RATEB above RATEA now get higher capability where a
+  post-outage overload was binding. Use `--contingency-rating A` for the
+  0.1.1 behavior. The IEEE 39-bus demo has one rating per branch and its
+  results are unchanged.
+
 ## 0.1.1 (2026-12-09)
 
 ### Results change in this version

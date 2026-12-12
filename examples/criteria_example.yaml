@@ -16,6 +16,9 @@ v_max_contingency: 1.10
 # Thermal limits, percent of rating
 thermal_normal_pct: 100        # base case, against the normal rating
 thermal_contingency_pct: 100   # after an outage, against the emergency rating
+# PSS/E rating used after an outage: A (RATEA), B (RATEB) or C (RATEC).
+# Where that rating is 0, RATEA x emergency_rating_pct_of_normal is used.
+contingency_rating: B
 # Used only when the model has one rating per branch (as the IEEE 39-bus does):
 emergency_rating_pct_of_normal: 100
 

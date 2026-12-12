@@ -380,3 +380,207 @@ def test_dashboard_theme_zoom_and_csv_guard(tmp_path, ieee39):
     for token in ('data-theme="dark"', "hcs-theme", 'data-z="in"', 'data-z="fit"', "bfind", "selbar"):
         assert token in html
     assert r"!/^[-+]?\d+(\.\d+)?$/.test(v)" in html     # negative numbers are never prefixed in CSV
+
+
+# ---- v0.2.0: emergency ratings, distribution factors, clusters, CLI ----
+
+def test_read_raw_ratings_all_layouts():
+    from hostcap_screen.psse import read_raw_ratings
+    r33 = read_raw_ratings(DATA / "ieee39_v33.raw")
+    assert r33["L:1-2-1"] == (175.0, 192.0, 192.0)          # RATEA, RATEB, RATEC (v33)
+    assert r33["T:2-30-1"] == (380.0, 418.0, 418.0)          # transformer winding 1
+    r35 = read_raw_ratings(DATA / "ieee39_v35.raw")
+    assert r35["L:1-2-01"][0] == pytest.approx(175.0)        # v35: NAME field, then RATE1..RATE12
+    assert r35["L:1-2-01"][1] == 0.0
+    r9 = read_raw_ratings(DATA / "wscc9_3wxfr.raw")
+    assert {k for k in r9 if k.startswith("T:4-5-6-1:")} == {"T:4-5-6-1:1", "T:4-5-6-1:2", "T:4-5-6-1:3"}
+
+
+@pytest.fixture(scope="module")
+def raw39():
+    pytest.importorskip("pypowsybl")
+    return load_network(str(DATA / "ieee39_v33.raw"))
+
+
+def test_rateb_used_after_outage_and_matches_independent_flow(raw39):
+    """Post-outage loading in percent of RATEB equals an independent load
+    flow's current-equivalent MVA divided by the raw RATEB value."""
+    import copy
+    from hostcap_screen.psse import read_raw_ratings
+    raw = read_raw_ratings(DATA / "ieee39_v33.raw")
+    s = Screener(raw39, Criteria(contingency_rating="B", preexisting_policy="ignore"), next_limit=False)
+    assert "hc_ratio_b" in s.base.line and s.base.line["hc_ratio_b"].notna().all()
+    bus, P = "17", 150.0
+    bi = int(s.base.bus.index[s.base.bus.label == bus][0])
+    work, pg, ps = s._prepare(bi)
+    viols = [v for v in s._check(work, pg, ps, P, full=True)[1]
+             if v.kind == "thermal_line" and v.outage_id.startswith("line")]
+    assert viols and all(v.rating == "RATEB" for v in viols)
+    for v in viols[:3]:
+        n = copy.deepcopy(s.base)
+        n.gen.loc[s.gen_idx, "p_mw"] = proportional_reduction(s.p0, s.pmin, P)
+        q = P * math.tan(math.acos(0.95))
+        pp.create_gen(n, bi, p_mw=P, vm_pu=float(s.ref_vm.at[bi]), min_q_mvar=-q, max_q_mvar=q)
+        n.line.at[int(v.outage_id.split(":")[1]), "in_service"] = False
+        pp.runpp(n, numba=False, enforce_q_lims=True)
+        i = int(v.element_id.split(":")[1])
+        key = "L:" + n.line.at[i, "name"].replace("line ", "").strip()[2:]
+        ika = max(n.res_line.at[i, "i_from_ka"], n.res_line.at[i, "i_to_ka"])
+        mva = math.sqrt(3) * n.bus.at[n.line.at[i, "from_bus"], "vn_kv"] * ika
+        assert v.value == pytest.approx(100 * mva / raw[key][1], abs=0.02)
+
+
+def test_rating_a_keeps_previous_behavior(raw39):
+    sa = Screener(raw39, Criteria(contingency_rating="A"), next_limit=False)
+    sb = Screener(raw39, Criteria(contingency_rating="B"), next_limit=False)
+    # RATEB > RATEA on every branch of this case, so B never gives less capability
+    for bus in ("16", "17"):
+        assert sb.screen_bus(bus).capability_mw >= sa.screen_bus(bus).capability_mw
+    assert sa.screen_bus("17").binding.rating in ("RATEA", "RATEA x emergency %")
+
+
+def test_distribution_factors_match_ac(ieee39):
+    """Linear factors agree with AC load flows (20 MW injection) within 0.05 MW/MW."""
+    import copy
+    from hostcap_screen import linear
+    s = Screener(ieee39, Criteria(), next_limit=False)
+    labels = ["4", "17"]
+    _, lm = linear.build(s, labels)
+    mon = [k for k in s._mon if k in lm.row]
+    rows = [lm.row[k] for k in mon]
+
+    def flows(bus, P, out=None):
+        n = copy.deepcopy(s.base)
+        if P:
+            n.gen.loc[s.gen_idx, "p_mw"] = proportional_reduction(s.p0, s.pmin, P)
+        pp.create_sgen(n, int(n.bus.index[n.bus.label == bus][0]), p_mw=P, q_mvar=0)
+        if out is not None:
+            n.line.at[out, "in_service"] = False
+        pp.runpp(n, numba=False, enforce_q_lims=True)
+        return np.array([n.res_line.at[i, "p_from_mw"] if k == "line" else n.res_trafo.at[i, "p_hv_mw"] for k, i in mon])
+
+    for c, bus in enumerate(labels):
+        ac = (flows(bus, 20.0) - flows(bus, 0.0)) / 20.0
+        assert np.max(np.abs(ac - lm.DF[rows, c])) < 0.05
+    # after an outage (line 16-17, index 20)
+    post = lm.post_outage([lm.row[("line", 20)]])[rows, 1]
+    ac = (flows("17", 20.0, 20) - flows("17", 0.0, 20)) / 20.0
+    assert np.max(np.abs(ac - post)) < 0.05
+
+
+def test_linear_estimate_close_to_ac_where_thermal(ieee39):
+    s = Screener(ieee39, Criteria(), next_limit=False)
+    res = s.screen(["16", "17"])
+    for r in res:
+        assert r.binding.kind.startswith("thermal")
+        assert s.linear[r.bus]["est"] == pytest.approx(r.capability_mw, rel=0.05)
+    lin = s.screen_linear(["17"])[0]
+    assert lin.status.startswith("Linear estimate")
+    assert lin.binding.element.startswith("Line 17-18")
+
+
+def test_linear_start_does_not_change_results(ieee39):
+    a = Screener(ieee39, Criteria(), next_limit=False, use_linear=True).screen(["4", "16", "39"])
+    b = Screener(ieee39, Criteria(), next_limit=False, use_linear=False).screen(["4", "16", "39"])
+    for x, y in zip(a, b):
+        assert abs(x.capability_mw - y.capability_mw) <= 1.0          # one search tolerance step
+
+
+def test_cluster_does_not_fit_and_largest_total_is_right(ieee39):
+    """17 and 18 each take about 600 MW alone, but together line 3-18 limits
+    them to about 669 MW. Checked against an independent load flow."""
+    import copy
+    s = Screener(ieee39, Criteria(), next_limit=False)
+    c = s.screen_cluster("C", {"17": 400, "18": 400})
+    assert not c.fits and c.violations_at_request
+    assert 664 <= c.capability_mw <= 670
+    assert c.shares["17"] == pytest.approx(c.shares["18"])
+    assert c.binding.element.startswith("Line 3-18")
+    assert any(x["binding"] for x in c.shared)
+
+    def load_3_18(total):
+        n = copy.deepcopy(s.base)
+        n.gen.loc[s.gen_idx, "p_mw"] = proportional_reduction(s.p0, s.pmin, total)
+        for b in ("17", "18"):
+            bi = int(n.bus.index[n.bus.label == b][0])
+            q = total / 2 * math.tan(math.acos(0.95))
+            pp.create_gen(n, bi, p_mw=total / 2, vm_pu=float(s.ref_vm.at[bi]), min_q_mvar=-q, max_q_mvar=q)
+        n.line.at[19, "in_service"] = False                               # line 15-16
+        pp.runpp(n, numba=False, enforce_q_lims=True)
+        return n.res_line.at[5, "loading_percent"]                         # line 3-18
+    assert load_3_18(c.capability_mw) <= 100.0
+    assert load_3_18(c.capability_mw + 2.0) > 100.0
+
+
+def test_cluster_input_checks(ieee39):
+    s = Screener(ieee39, Criteria(), next_limit=False)
+    with pytest.raises(ValueError):
+        s.screen_cluster("x", {"17": 100})                                  # one plant
+    with pytest.raises(ValueError):
+        s.screen_cluster("x", {"17": 100, "18": 0})                         # zero size
+
+
+def test_cli_example_clusters_and_min_kv(tmp_path, capsys):
+    from hostcap_screen.cli import load_clusters, parse_cluster_arg
+    assert main(["example", "--out", str(tmp_path / "ex")]) == 0
+    cl = load_clusters(tmp_path / "ex" / "clusters_example.yaml")
+    assert cl[0] == ("Buses 17 and 18", {"17": 400.0, "18": 400.0})
+    assert load_criteria(tmp_path / "ex" / "criteria_example.yaml").contingency_rating == "B"
+    assert parse_cluster_arg("North=17:400,18:400", 1) == ("North", {"17": 400.0, "18": 400.0})
+    assert parse_cluster_arg("17:10,18:20", 2)[0] == "C2"
+    assert main(["run", "--cluster", "17:x", "--out", str(tmp_path / "o")]) == 2
+    assert main(["run", "--min-kv", "900", "--out", str(tmp_path / "o")]) == 2       # no bus that high
+    assert "Error:" in capsys.readouterr().err
+
+
+def test_cli_linear_only_writes_outputs(tmp_path):
+    out = tmp_path / "lin"
+    assert main(["run", "--buses", "16,17", "--linear-only", "--out", str(out)]) == 0
+    for f in ("hostcap_results.csv", "hostcap_factors.csv", "hostcap_dashboard.html", "hostcap_report.html"):
+        assert (out / f).exists()
+    html = (out / "hostcap_dashboard.html").read_text(encoding="utf-8")
+    assert '"linonly":true' in html and '"status":"Linear estimate' in html
+
+
+def test_dashboard_has_new_views(tmp_path, ieee39):
+    s = Screener(ieee39, Criteria(), tol_mw=5.0, next_limit=False)
+    res = s.screen(["17", "18"])
+    c = s.screen_cluster("Buses 17 and 18", {"17": 400, "18": 400})
+    out = tmp_path / "d.html"
+    write_dashboard(out, s, res, clusters=[c])
+    html = out.read_text(encoding="utf-8")
+    for token in ('"clusters":[{"name":"Buses 17 and 18"', '"fits":false', '"df":[{"el":"Line', '"linonly":false'):
+        assert token in html
+
+
+def test_linear_factors_cover_three_winding_outage(raw9):
+    """Tripping all three windings isolates the star bus; the linear model
+    must still give post-outage factors (not skip the outage)."""
+    from hostcap_screen import linear
+    s = Screener(raw9, Criteria(), next_limit=False)
+    lbl = str(s.base.bus.label[~s.base.bus.name.astype(str).str.startswith("star ")].iloc[0])
+    _, lm = linear.build(s, [lbl])
+    st = next(c for c in s.contingencies if c[0] == "trafo3w")
+    rows = [lm.row[("trafo", int(i))] for i in s.t3w[st[1]]]
+    D = lm.post_outage(rows)
+    assert D is not None and np.isfinite(D).all()
+    assert np.allclose(D[rows, :], 0.0)                     # the tripped windings carry nothing
+
+
+def test_bad_cluster_input_fails_before_screening(tmp_path, capsys):
+    import time as _t
+    for args in (["--cluster", "17:100"], ["--cluster", "17:100,99:100"], ["--cluster", "17:100,18:0"],
+                 ["--linear-only", "--cluster", "17:100,18:100"]):
+        t0 = _t.time()
+        assert main(["run", *args, "--out", str(tmp_path / "o")]) == 2
+        assert _t.time() - t0 < 30                             # no full screen before the error
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_screen_runs_without_linear_model(ieee39):
+    from unittest import mock
+    s = Screener(ieee39, Criteria(), next_limit=False)
+    with mock.patch("hostcap_screen.linear.build", side_effect=RuntimeError("singular matrix")):
+        r = s.screen(["16"])
+    assert r[0].capability_mw == pytest.approx(57.0, abs=1.0)
+    assert s.linear == {} and "not available" in s.linear_note

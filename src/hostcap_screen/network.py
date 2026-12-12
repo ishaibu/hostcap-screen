@@ -88,7 +88,7 @@ def load_psse(path) -> object:
     import math
     import warnings
 
-    from .psse import compare_power_flow, generators_table, load_raw, loading_limits
+    from .psse import compare_power_flow, generators_table, load_raw, loading_limits, read_raw_ratings
 
     from .psse import _quiet_native
     with warnings.catch_warnings(), _quiet_native():
@@ -146,6 +146,42 @@ def load_psse(path) -> object:
             net.trafo.at[i, "hc_rating_mva"] = mva
             net.trafo.at[i, "hc_monitor"] = True
 
+    # --- RATEB and RATEC (emergency ratings), kept as ratios to RATEA -----
+    # The tool measures loading in percent of RATEA; a post-outage check
+    # against RATEB divides that by RATEB / RATEA. A ratio is stored only
+    # when both ratings are positive.
+    raw_rates = read_raw_ratings(path)
+
+    def rate_key(name: str) -> str | None:
+        name = name.strip()
+        if name.startswith("line "):
+            eid = name[5:].strip()
+        elif name.startswith("transformer "):
+            eid = name[12:].strip()
+        else:
+            return None
+        w = None
+        if " winding " in eid:
+            eid, w = eid.rsplit(" winding ", 1)
+        if len(eid) < 3 or eid[1] != "-":
+            return None
+        key = eid[0] + ":" + eid[2:]
+        return key + (":" + w if w else "")
+
+    n_b = 0
+    for tbl in (net.line, net.trafo):
+        tbl["hc_ratio_b"] = math.nan
+        tbl["hc_ratio_c"] = math.nan
+        for i in tbl.index:
+            k = rate_key(str(tbl.at[i, "name"]))
+            ra, rb, rc = raw_rates.get(k, (0.0, 0.0, 0.0)) if k else (0.0, 0.0, 0.0)
+            if ra > 0 and rb > 0:
+                tbl.at[i, "hc_ratio_b"] = rb / ra
+                n_b += 1
+            if ra > 0 and rc > 0:
+                tbl.at[i, "hc_ratio_c"] = rc / ra
+    net["hostcap_rateb_count"] = n_b
+
     # star buses of three-winding transformers are fictitious: not screened or monitored
     net.bus["hc_candidate"] = [not str(nm).startswith("star ") for nm in net.bus["name"]]
     net.bus["hc_monitor"] = net.bus["hc_candidate"]
@@ -156,8 +192,10 @@ def load_psse(path) -> object:
     if len(net.impedance):
         notes.append(f"{len(net.impedance)} per-unit branch(es) between different voltage levels are not monitored "
                      "for overloads.")
-    notes.append("Normal rating = PSS/E RATEA. Emergency rating = the criteria's emergency percent of RATEA "
-                 "(RATEB is not read in this version).")
+    n_mon = int(net.line["hc_monitor"].sum() + net.trafo["hc_monitor"].sum())
+    notes.append(f"Ratings: RATEA (normal) for the base case. RATEB and RATEC read for {n_b} of {n_mon} monitored "
+                 "branches; where the chosen post-outage rating is 0, RATEA times the criteria's emergency percent "
+                 "is used instead.")
     with _quiet_native():
         cmp = compare_power_flow(net, ps)
     if cmp.converged:

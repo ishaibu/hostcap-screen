@@ -5,6 +5,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue)](https://pypi.org/project/hostcap-screen/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](https://github.com/ishaibu/hostcap-screen/blob/main/LICENSE)
 [![Interactive demo](https://img.shields.io/badge/demo-open%20in%20browser-0a9396)](https://ishaibu.github.io/hostcap-screen/demo/)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ishaibu/hostcap-screen/blob/main/examples/hostcap_screen_colab.ipynb)
 [![Software DOI](https://img.shields.io/badge/software%20DOI-10.5281%2Fzenodo.24880850-blue)](https://doi.org/10.5281/zenodo.24880850)
 
 **Screening of transmission injection capability for new generation.**
@@ -55,6 +56,12 @@ For each candidate bus:
 6. When a line or transformer is the limit, repeats the search with that
    element treated as upgraded, to report the **capability if upgraded**
    and the next limit.
+7. Reports **sensitivities**: how many MW appear on each branch for every
+   100 MW the plant injects (distribution factors), in the base case and
+   after the worst outage for that branch.
+
+It can also screen **clusters**: plants at several buses studied together,
+as in an interconnection cluster study (see [Clusters](#clusters)).
 
 ## Install
 
@@ -67,6 +74,11 @@ pip install "hostcap-screen[fast,psse]"    # also numba for faster load flows
 ```
 
 **Live demo (IEEE 39-bus):** https://ishaibu.github.io/hostcap-screen/demo/
+
+**Try it without installing:** the
+[Colab notebook](https://colab.research.google.com/github/ishaibu/hostcap-screen/blob/main/examples/hostcap_screen_colab.ipynb)
+screens three buses, shows their distribution factors, screens a cluster
+and opens the dashboard, in a few minutes in your browser.
 
 From a local copy of this repository:
 
@@ -94,14 +106,36 @@ Screen selected buses with your own criteria, using two parallel processes:
 hostcap-screen run --buses 4,16,26 --criteria my_criteria.yaml --workers 2 --out results
 ```
 
+Start from the example files (criteria and clusters):
+
+```bash
+hostcap-screen example --out my_files
+```
+
+Screen two plants together as a cluster, 400 MW each at buses 17 and 18:
+
+```bash
+hostcap-screen run --buses 17,18 --cluster "North=17:400,18:400" --out results
+```
+
+Fast first pass on a large network: linear (DC) thermal estimates for every
+bus at 230 kV and above, in seconds to minutes; then screen the promising
+buses with the full AC search:
+
+```bash
+hostcap-screen run --case big_case.raw --min-kv 230 --linear-only --out first_pass
+```
+
 Outputs in the `results` folder:
 
 | File | Contents |
 |---|---|
 | `hostcap_results.csv` | One row per bus: capability, binding element, outage, value, limit |
 | `hostcap_results.json` | Same, plus all violations at the limit, criteria, and run settings |
-| `hostcap_report.html` | Plain printable report with criteria, pre-existing violations, and outages not studied |
-| `hostcap_dashboard.html` | Interactive dashboard (opens offline): network map, rankings, sortable table, bus details, method and criteria |
+| `hostcap_factors.csv` | Distribution factors: for each bus, the branches its plant loads most, MW per 100 MW, base case and worst outage |
+| `hostcap_clusters.csv` | One row per cluster (when clusters are given): fits or not, largest total, shares, binding element |
+| `hostcap_report.html` | Plain printable report with criteria, clusters, pre-existing violations, and outages not studied |
+| `hostcap_dashboard.html` | Interactive dashboard (opens offline): network map, rankings, sensitivities, clusters, sortable table, bus details, method and criteria |
 
 The network map has two modes. **Capability** shades each bus on one indigo
 scale with fixed bins (< 25, 25–100, 100–250, 250–500, ≥ 500 MW), so a
@@ -119,6 +153,14 @@ label, and a summary line under the map gives the selected bus's
 capability, binding limit and upgrade value without scrolling. The
 **Auto / Light / Dark** switch follows the device setting by default and
 remembers your choice.
+
+The **Sensitivities** view draws each branch's share of the selected bus's
+plant as line width, in the base case or after the worst outage, with the
+full table beside it. The **Clusters** view shows each cluster's verdict,
+the largest total that fits, each plant's capability alone and together,
+the binding element on the map and the branches the plants share. On
+phones, the views sit behind three tabs and a **More** menu, the settings
+fold into one summary line with **Edit**, and tables become cards.
 
 The dashboard is one self-contained HTML file, so it can be emailed or
 attached to a study file. A live example built from the IEEE 39-bus case is
@@ -141,7 +183,15 @@ pre-existing policies. Rebuild it with `python tools/build_demo.py`.
 | `--no-gen-outages` | off | Skip generator outages |
 | `--no-next-limit` | off | Skip the upgrade (next limit) search; about 40% faster |
 | `--no-q-limits` | off | Do not enforce generator reactive (Q) limits; for comparison with studies that ignore them |
+| `--contingency-rating` | `B` | PSS/E rating used after an outage: `A`, `B` (RATEB) or `C` (RATEC) |
+| `--min-kv` | all | Screen only buses at or above this nominal voltage, kV |
+| `--linear-only` | off | Fast first pass: linear (DC) thermal estimates only, no AC search |
+| `--cluster` | none | Plants screened together, e.g. `17:400,18:400` or `North=17:400,18:400`; repeat for more |
+| `--clusters` | none | YAML file of named clusters (`hostcap-screen example` writes one) |
 | `--debug` | off | Show the full Python traceback instead of a one-line error message |
+
+`hostcap-screen example --out FOLDER` writes `criteria_example.yaml` and
+`clusters_example.yaml` to start from.
 
 ## Criteria
 
@@ -153,7 +203,7 @@ values:
 | Limit | Base case | After an outage |
 |---|---|---|
 | Voltage | 0.95–1.05 per unit | 0.90–1.10 per unit |
-| Thermal | 100% of normal rating | 100% of emergency rating |
+| Thermal | 100% of normal rating (RATEA) | 100% of emergency rating (RATEB for PSS/E cases) |
 
 These are **not** the criteria of any ISO, RTO, or utility. Copy
 `examples/criteria_example.yaml`, enter the criteria for your system, and
@@ -171,6 +221,46 @@ Two policies are available:
 * `ignore`: pre-existing violations never limit the plant.
 
 Both policies list every pre-existing violation in the report.
+
+## Clusters
+
+Screening one bus at a time assumes the plant is the only new plant on the
+grid. Interconnection queues study **clusters** of projects together,
+because nearby projects load the same lines. Two plants that each fit
+alone may not fit at the same time.
+
+For each cluster, HostCap-Screen:
+
+1. **Pass or fail:** adds every plant at its requested size at once and
+   checks the base case and every outage, with the same criteria as a
+   single plant. If it fails, it names the first limit reached.
+2. **Largest total:** grows all plants together at the requested size
+   ratio until the first limit, and reports each plant's share and the
+   binding element.
+3. **Context:** lists each plant's capability alone and the branches all
+   the plants load in the same direction (from the distribution factors).
+
+Example on the IEEE 39-bus system: buses 17 and 18 take 583 and 609 MW
+alone, but together only about 669 MW (334 MW each), limited by line 3-18
+after the outage of line 15-16. A request of 400 + 400 MW does not fit.
+
+## Sensitivities and the linear estimate
+
+Distribution factors come from the DC power-flow model of the network:
+for each candidate bus, the MW on each branch per MW injected, balanced by
+the same redispatch as the screen. After a branch outage they are updated
+with line outage distribution factors (extended to several branches at
+once for three-winding transformers). Generator outages use the base-case
+factors. On the IEEE 39-bus system the factors agree with AC load flows to
+within 0.031 MW per MW (tested at 5 buses and 4 outages).
+
+The **linear estimate** of a bus is the smallest injection that takes any
+monitored branch to its limit, in the base case or after any outage,
+starting from the AC flows with no plant added. It covers thermal limits
+only. The AC search starts near it, which saves load flows without
+changing the result, and `--linear-only` reports it on its own as a fast
+first pass for large networks. Where a thermal limit binds on the IEEE
+39-bus system, the estimate is within a median of 3 MW of the AC result.
 
 ## Reactive power
 
@@ -199,7 +289,16 @@ buses of three-winding transformers are internal model points and are
 neither screened nor monitored. A three-winding transformer trips as one
 element (all three windings together), as it does in practice.
 
-## Modeling assumptions and limitations (v0.1)
+**Ratings:** the base case uses RATEA (normal). After an outage, RATEB
+(emergency) is used by default; choose RATEA or RATEC with
+`--contingency-rating` or the criteria key `contingency_rating`. RATEB and
+RATEC are read directly from the branch and transformer records (versions
+32 to 35; RATE1 to RATE3 in versions 34 and 35), because PowSyBl keeps only
+RATEA. Where the chosen rating is 0, RATEA times
+`emergency_rating_pct_of_normal` is used. Every violation records the
+rating it was measured against.
+
+## Modeling assumptions and limitations (v0.2)
 
 * **Point of interconnection model:** the reactive range is applied at the
   point of interconnection bus. The plant's step-up transformer and collector
@@ -213,14 +312,19 @@ element (all three windings together), as it does in practice.
   listed for detailed study. Every skipped outage is listed in the report.
 * **Generator pickup** is a steady-state approximation; it is not a
   frequency response study.
-* **Only one new plant at a time.** Double outages (N-1-1), stability,
+* **One plant at a time, or the clusters you define.** Clusters grow at a
+  fixed size ratio; other ways of sharing capacity are not searched.
+* **Linear factors and estimates** are DC approximations: thermal only,
+  no voltages, and generator outages use base-case factors. The AC search
+  always decides the reported capability.
+* Double outages (N-1-1), stability,
   short-circuit strength, and ISO-specific deliverability methods are out of
   scope.
 * **Accuracy of the search:** the reported value is feasible, and the true
   limit lies less than two tolerance steps above it.
-* **PSS/E import:** RATEA is the normal rating; the emergency rating is the
-  criteria's emergency percent of RATEA (RATEB is not read in v0.1).
-  Branches with RATEA = 0 are not monitored. HVDC lines, converter
+* **PSS/E import:** RATEA is the normal rating and RATEB the emergency
+  rating by default (see [PSS/E cases](#psse-cases)). Branches with
+  RATEA = 0 are not monitored. HVDC lines, converter
   stations, static var compensators and batteries are not converted; the
   import notes list anything skipped.
 
@@ -236,12 +340,28 @@ element (all three windings together), as it does in practice.
 * Upgrade value at IEEE 39-bus bus 17 (583 → 744 MW): rebuilt by hand with
   a voltage-regulating plant and confirmed feasible at the reported value
   and violated two tolerance steps above it.
-* Run time, IEEE 39-bus, all buses, default settings: about 10 minutes on
-  2 processor cores (`--workers 2`).
+* Run time, IEEE 39-bus, all buses, default settings: about 6 minutes on
+  2 processor cores (`--workers 2`). `--linear-only`: 4 seconds on the
+  IEEE 39-bus system and about 8 minutes on one core for pandapower's
+  1,354-bus PEGASE case (1,686 outages), where a full AC screen would take
+  hours.
+* Large cases: the dashboard and report list the 500 most severe
+  pre-existing violations (the 1,354-bus case has over 100,000); the JSON
+  output keeps all of them.
 * PSS/E import: RATEA ratings, generator limits and slack handling checked
   against the `.raw` files; the WSCC 9-bus three-winding transformer limit
   rebuilt by hand. Import power-flow match: within 2e-8 pu (IEEE 14-bus)
   and 7e-6 pu (WSCC 9-bus).
+* Emergency ratings: on the IEEE 39-bus PSS/E case (RATEA 175 MVA, RATEB
+  192 MVA on line 1-2, and so on), post-outage loadings in percent of RATEB
+  match an independent load flow's current-equivalent MVA divided by the
+  raw RATEB value to 0.01 percentage points (8 branch/outage pairs).
+* Distribution factors: within 0.031 MW per MW of AC load flows at 5 buses
+  and 4 outages. Linear start of the search: all 39 buses give the same
+  capability and upgrade value as without it (within the 1 MW tolerance).
+* Cluster: buses 17 and 18 together, rebuilt by hand with two
+  voltage-regulating plants: line 3-18 at 99.99% at 669 MW and 100.07% at
+  670 MW after the outage of line 15-16, matching the tool.
 * Unit tests: `pip install -e ".[test,psse]"` then `pytest -q`. The
   independent rechecks run their own load flows with generator reactive
   limits enforced, the same as the tool.
@@ -253,8 +373,9 @@ Please cite the archived release on Zenodo:
 > Ibrahim, S. *HostCap-Screen: transmission injection capability screening*
 > (software). Zenodo. https://doi.org/10.5281/zenodo.24880850
 
-The DOI above always resolves to the latest version. Version 0.1.0 has its
-own DOI: https://doi.org/10.5281/zenodo.24880851. GitHub's **Cite this
+The DOI above always resolves to the latest version. Each version also has
+its own DOI: 0.1.0 https://doi.org/10.5281/zenodo.24880851 and 0.1.1
+https://doi.org/10.5281/zenodo.24994274. GitHub's **Cite this
 repository** button gives the same reference in APA and BibTeX
 (from `CITATION.cff`).
 

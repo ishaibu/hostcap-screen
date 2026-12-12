@@ -46,6 +46,11 @@ class Criteria:
     # Emergency rating as a percent of the normal rating. Used only when the
     # network data carries a single rating (as the IEEE 39-bus case does).
     emergency_rating_pct_of_normal: float = 100.0
+    # PSS/E rating used after an outage: "A" (RATEA, normal), "B" (RATEB,
+    # usually the emergency rating) or "C" (RATEC). Where that rating is 0,
+    # RATEA times emergency_rating_pct_of_normal is used. The base case always
+    # uses RATEA. Network models without separate ratings are not affected.
+    contingency_rating: str = "B"
 
     # Only buses at or above this nominal voltage are monitored for voltage
     monitor_min_kv: float = 0.0
@@ -96,6 +101,9 @@ class Criteria:
         for name in ("thermal_normal_pct", "thermal_contingency_pct", "emergency_rating_pct_of_normal"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
+        if str(self.contingency_rating).upper() not in ("A", "B", "C"):
+            raise ValueError("contingency_rating must be 'A', 'B' or 'C'")
+        self.contingency_rating = str(self.contingency_rating).upper()
         if self.preexisting_policy not in ("worsen", "ignore"):
             raise ValueError("preexisting_policy must be 'worsen' or 'ignore'")
         if self.preexisting_tol_pu < 0 or self.preexisting_tol_pct < 0:
